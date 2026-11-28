@@ -86,6 +86,7 @@ from api.routes.admin import router as admin_router
 from api.routes.user_settings import router as user_settings_router
 from api.routes.browser import router as browser_router
 from api.routes.playlists import router as playlists_router
+from api.routes.egress import router as egress_router
 from connection_manager import manager
 from services.sponsorblock import SponsorSkipper, youtube_video_id
 from services.watch_history import attach_tracking_capture, reporter as history_reporter
@@ -94,6 +95,15 @@ from services import stream_expiry
 from services import shared_browser
 from services import program_loudness
 from services import startup_timing
+from services.egress import (
+    NoExitAvailableError,
+    classify_ytdlp_failure,
+    egress,
+    is_youtube_url,
+    redact_proxy_url,
+    ytdlp_proxy_url,
+)
+from services.geoip import geoip
 from services.share_relay import RelayRefused, relay as share_relay
 from services.ytdlp_updater import updater as ytdlp_updater
 
@@ -195,10 +205,21 @@ async def cleanup_task():
         await manager.cleanup_stale_rooms(ttl_seconds=300)
 
 
+async def egress_cleanup_task():
+    """Background task for reaping idle per-user WireGuard tunnels."""
+    while True:
+        await asyncio.sleep(60)
+        try:
+            await egress.reap_idle_tunnels()
+        except Exception as exc:
+            logger.warning("WireGuard tunnel cleanup error: %s", exc)
+
+
 async def _playable_source(url: str, known: Optional[dict], room_id: str, *,
                            min_lifetime: float,
                            user_email: Optional[str] = None,
-                           user_agent: str = DEFAULT_USER_AGENT) -> Optional[dict]:
+                           user_agent: str = DEFAULT_USER_AGENT,
+                           client_country: Optional[str] = None) -> Optional[dict]:
     """A resolve of `url` whose signed URLs the CDN will still serve.
 
     `known` is the best copy the caller already has — a cache entry, or a
@@ -223,8 +244,9 @@ async def _playable_source(url: str, known: Optional[dict], room_id: str, *,
     remaining = stream_expiry.seconds_remaining(known or {})
     logger.info("Stream URLs of %s have %.0fs left; resolving it again", url, remaining or 0)
     try:
+        extra = {"client_country": client_country} if client_country is not None else {}
         fresh = await resolve_url(url, user_agent, refresh=True,
-                                  room_id=room_id, user_email=user_email)
+                                  room_id=room_id, user_email=user_email, **extra)
     except HTTPException:
         raise
     except Exception as exc:
@@ -316,7 +338,8 @@ def _warm_next_video_if_close(room_id: str, state: dict, position: float) -> Non
                            seconds=manager._resume_position(upcoming))
 
 
-async def _refresh_entry(entry: dict, room_id: str, user_email: Optional[str]) -> dict:
+async def _refresh_entry(entry: dict, room_id: str, user_email: Optional[str],
+                         *, client_country: Optional[str] = None) -> dict:
     """Give a queue entry stream URLs that play now, in place.
 
     The same path every other resolve takes: the cached resolve when its
@@ -334,11 +357,13 @@ async def _refresh_entry(entry: dict, room_id: str, user_email: Optional[str]) -
             # Nothing stale to replace — a placeholder still being resolved,
             # typically. A plain resolve joins that extraction; a refresh
             # would start a second one of the same URL beside it.
-            source = await resolve_url(url, room_id=room_id, user_email=user_email)
+            source = await resolve_url(url, room_id=room_id, user_email=user_email,
+                                       client_country=client_country)
         else:
             source = await _playable_source(url, known, room_id,
                                             min_lifetime=STREAM_URL_SERVE_MIN_SECONDS,
-                                            user_email=user_email)
+                                            user_email=user_email,
+                                            client_country=client_country)
     except HTTPException as exc:
         logger.info("Could not refresh %s for room %s: %s", url, room_id, exc.detail)
         source = None
@@ -355,7 +380,8 @@ async def _refresh_entry(entry: dict, room_id: str, user_email: Optional[str]) -
 
 
 async def _start_entry(room_id: str, entry: dict, user_email: Optional[str],
-                       _skipped: int = 0) -> None:
+                       _skipped: int = 0,
+                       *, client_country: Optional[str] = None) -> None:
     """Hand the room the entry it just moved to, with URLs that play.
 
     Runs off the sender's socket loop: a refresh can be a yt-dlp run, and the
@@ -366,7 +392,7 @@ async def _start_entry(room_id: str, entry: dict, user_email: Optional[str],
     could load, so the room moves past it (a bounded number of times) rather
     than being handed an address with no stream.
     """
-    await _refresh_entry(entry, room_id, user_email)
+    await _refresh_entry(entry, room_id, user_email, client_country=client_country)
     if manager.room_states.get(room_id, {}).get("video_data") is not entry:
         return
     if entry.get("pending"):
@@ -377,7 +403,8 @@ async def _start_entry(room_id: str, entry: dict, user_email: Optional[str],
             return
         await manager.broadcast_queue(room_id)
         if next_v and _skipped < QUEUE_UNRESOLVABLE_SKIP_LIMIT:
-            await _start_entry(room_id, next_v, user_email, _skipped + 1)
+            await _start_entry(room_id, next_v, user_email, _skipped + 1,
+                               client_country=client_country)
             return
         entry = None
     await manager.broadcast({"type": "set_video", "payload": {"video_data": entry}}, room_id)
@@ -405,7 +432,8 @@ def _is_queueable_url(url) -> bool:
 
 async def _resolve_queued(room_id: str, url: str, user_email: Optional[str],
                           websocket: Optional[WebSocket] = None,
-                          user_agent: Optional[str] = None) -> None:
+                          user_agent: Optional[str] = None,
+                          *, client_country: Optional[str] = None) -> None:
     """Resolve a queued URL behind its placeholder, then fill it in.
 
     The sender no longer waits on yt-dlp to queue something: the room shows
@@ -420,7 +448,8 @@ async def _resolve_queued(room_id: str, url: str, user_email: Optional[str],
     _queued_resolves.add(key)
     try:
         try:
-            data = await resolve_url(url, user_agent, room_id=room_id, user_email=user_email)
+            data = await resolve_url(url, user_agent, room_id=room_id, user_email=user_email,
+                                     client_country=client_country)
         except HTTPException as exc:
             detail = str(exc.detail)
         except Exception as exc:
@@ -513,6 +542,7 @@ async def lifespan(app: FastAPI):
     try:
         check_single_worker()
         log_auth_configuration()
+        egress.log_configuration()
 
         # Initialize database and run migrations
         init_database()
@@ -526,8 +556,12 @@ async def lifespan(app: FastAPI):
             asyncio.create_task(cache_cleanup_task()),
             asyncio.create_task(sync_heartbeat_task()),
             asyncio.create_task(prefetch_cleanup_task()),
+            asyncio.create_task(egress_cleanup_task()),
         ]
-        task_names = ["room cleanup", "cache cleanup", "sync heartbeat", "prefetch cleanup"]
+        task_names = [
+            "room cleanup", "cache cleanup", "sync heartbeat",
+            "prefetch cleanup", "egress tunnel cleanup",
+        ]
         if ytdlp_updater.is_enabled():
             tasks.append(asyncio.create_task(ytdlp_updater.run(
                 _is_backend_idle,
@@ -555,6 +589,8 @@ async def lifespan(app: FastAPI):
         await sponsor_skipper.client.aclose()
         await history_reporter.aclose()
         await ytdlp_updater.aclose()
+        await egress.aclose_all()
+        await geoip.aclose()
 
         # Clean up HTTP client. Closing can fail if the client was created
         # on a different event loop than the one shutting down, which must
@@ -609,6 +645,7 @@ app.include_router(extension_router)
 app.include_router(admin_router)
 app.include_router(client_errors_router)
 app.include_router(user_settings_router)
+app.include_router(egress_router)
 app.include_router(browser_router)
 app.include_router(playlists_router)
 
@@ -745,15 +782,46 @@ SIGNED_OUT_REFUSAL = ("The site wants a signed-in account for this, and nobody i
                       "to it through the Watch Together extension right now.")
 
 
+class _CapturingYtdlpLogger:
+    """Forwards yt-dlp messages to the backend logger while recording warnings/errors.
+
+    Because extraction runs with `ignore_no_formats_error: True`, copyright-based
+    geo-blocks ("blocked it in your country") are emitted as warnings instead of
+    raising an exception. Capturing them per attempt lets the resolver classify
+    geo-blocks accurately and switch to the next exit.
+    """
+
+    def __init__(self, target: logging.Logger):
+        self._target = target
+        self.messages: list[str] = []
+
+    def debug(self, msg: str) -> None:
+        self._target.debug("%s", msg)
+
+    def info(self, msg: str) -> None:
+        self._target.info("%s", msg)
+
+    def warning(self, msg: str) -> None:
+        self.messages.append(str(msg))
+        self._target.warning("%s", msg)
+
+    def error(self, msg: str) -> None:
+        self.messages.append(str(msg))
+        self._target.error("%s", msg)
+
+
 async def resolve_video(request: Request, url: str, user_agent: str = None, *,
                         refresh: bool = False, room_id: str = "") -> dict:
     """Resolve for whoever is asking over HTTP."""
+    client_country = await geoip.country_from_request(request) if is_youtube_url(url) else None
     return await resolve_url(url, user_agent, refresh=refresh, room_id=room_id,
-                             user_email=get_user_from_request(request))
+                             user_email=get_user_from_request(request),
+                             client_country=client_country)
 
 
 async def resolve_url(url: str, user_agent: str = None, *, refresh: bool = False,
-                      room_id: str = "", user_email: Optional[str] = None) -> dict:
+                      room_id: str = "", user_email: Optional[str] = None,
+                      client_country: Optional[str] = None) -> dict:
     """Share one extraction among everyone who needs the same answer.
 
     Takes the identity rather than the request, because not every resolve
@@ -771,12 +839,18 @@ async def resolve_url(url: str, user_agent: str = None, *, refresh: bool = False
     the stale entry it is meant to replace.
     """
     cookie_owner = choose_cookie_source(url, user_email, manager.cookie_lenders(room_id))
-    task = None if refresh else _resolve_tasks.get((url, cookie_owner, True))
-    key = (url, cookie_owner, refresh)
+    personal_scope = (
+        user_email
+        if is_youtube_url(url) and await egress.has_personal_exit(user_email)
+        else None
+    )
+    task = None if refresh else _resolve_tasks.get((url, cookie_owner, personal_scope, True))
+    key = (url, cookie_owner, personal_scope, refresh)
     task = task or _resolve_tasks.get(key)
     if task is None:
         task = asyncio.create_task(_resolve_video(user_email, url, user_agent, refresh=refresh,
-                                                  cookie_owner=cookie_owner))
+                                                  cookie_owner=cookie_owner,
+                                                  client_country=client_country))
         _resolve_tasks[key] = task
         def finished(done: asyncio.Task) -> None:
             _resolve_tasks.pop(key, None)
@@ -787,7 +861,8 @@ async def resolve_url(url: str, user_agent: str = None, *, refresh: bool = False
 
 
 async def _resolve_video(user_email: Optional[str], url: str, user_agent: str = None, *,
-                         refresh: bool = False, cookie_owner: Optional[str] = None) -> dict:
+                         refresh: bool = False, cookie_owner: Optional[str] = None,
+                         client_country: Optional[str] = None) -> dict:
     """Resolve a URL to playable streams and cache the result.
 
     Shared by `/api/resolve` and `/api/dash-manifest`: the manifest cannot
@@ -809,12 +884,33 @@ async def _resolve_video(user_email: Optional[str], url: str, user_agent: str = 
     # all the same answer.
     cached = None if refresh else await get_cached_format(url)
     if cached and cached.get("stream_url"):
+        stream_owner.remember(cached)
         logger.info(f"Resolve cache hit: {url} (User: {user_email or 'anonymous'})")
         startup_timing.record_resolve(url, (time.monotonic() - started) * 1000,
                                       startup_timing.RESOLVE_CACHED)
         return cached
 
-    logger.info(f"Resolving URL: {url} (User: {user_email or 'anonymous'})")
+    youtube_target = is_youtube_url(url)
+    if youtube_target:
+        planned_exits = await egress.plan_exits(
+            user_email=user_email, client_country=client_country
+        )
+        if not planned_exits and egress.require_exit:
+            raise HTTPException(
+                status_code=503,
+                detail="No YouTube proxy/VPN exit is configured.",
+            )
+        exit_candidates: list = list(planned_exits) if planned_exits else [None]
+    else:
+        exit_candidates = [None]
+
+    logger.info(
+        "Resolving URL: %s (User: %s, Country: %s, Exits: %s)",
+        url,
+        user_email or "anonymous",
+        client_country or "unknown",
+        ",".join(e.id for e in exit_candidates if e is not None) or "direct",
+    )
 
     os.makedirs(YTDLP_CACHE_DIR, exist_ok=True)
     enable_ejs_player_cache()
@@ -841,69 +937,152 @@ async def _resolve_video(user_email: Optional[str], url: str, user_agent: str = 
 
     # The cookie file exists only while the attempts below run; see
     # services/user_cookies for why cookies are never kept on disk.
+    total_attempts = 0
+    saw_geo_block = False
+    saw_proxy_error = False
+    last_error = None
+
     async with cookie_file(cookie_owner) as cookie_path:
         has_cookies = bool(cookie_path)
         if has_cookies:
             logger.info(f"Using cookies of {cookie_owner} for {user_email or 'anonymous'}")
             base_opts['cookiefile'] = cookie_path
 
-        # The player client is deliberately not pinned. Lists such as
-        # ['mweb', 'web'] or ['tv'] now return storyboard images and no media,
-        # because YouTube expects per-client tokens a fixed list does not carry.
-        # yt-dlp keeps its own client selection current, so the choice is left
-        # to it; the only variation worth trying is where the challenge script
-        # comes from.
-        # First attempt uses the Deno runtime in the image to solve the
-        # JavaScript challenge; the second lets yt-dlp fetch the challenge
-        # script from GitHub in case the local runtime cannot run it.
-        #
-        # `remote_components` must be an iterable of component strings such as
-        # ['ejs:github']: yt-dlp passes it to `set(...)`, so a bare string
-        # ('ejs:github') splits into single characters and is silently ignored.
-        attempts = [
-            ("local challenge runtime", dict(base_opts)),
-            ("remote challenge components", {**base_opts, 'remote_components': ['ejs:github']}),
-        ]
-
         capture_history = bool(has_cookies and cookie_owner and youtube_video_id(url))
-        last_error = None
-        for attempt, (label, ydl_opts) in enumerate(attempts, start=1):
-            try:
-                tracking_sink = attach_tracking_capture(ydl_opts) if capture_history else None
-                attempt_started = time.monotonic()
-                info = await asyncio.to_thread(_extract_with_options, url, ydl_opts)
-                logger.info("%s took %.0f ms for %s", label,
-                            (time.monotonic() - attempt_started) * 1000, url)
-                if tracking_sink:
-                    history_reporter.remember_captured(cookie_owner, url, tracking_sink)
-                stream_info = _extract_stream_url(info)
+        exit_idx = 0
+        while exit_idx < len(exit_candidates):
+            exit_node = exit_candidates[exit_idx]
+            exit_idx += 1
 
-                if stream_info and stream_info.get('url'):
-                    response = _build_resolve_response(url, info, stream_info)
-                    # The stream URLs are bound to the session whose cookies
-                    # fetched them; every later fetch of them must carry the
-                    # same cookies, whoever asks. See services/stream_owner.
-                    response[stream_owner.RESOLVED_BY_KEY] = cookie_owner if has_cookies else None
-                    stream_owner.remember(response)
-                    # Cache it so /api/dash-manifest can build a manifest for
-                    # this video without resolving it again. Without this the
-                    # manifest endpoint 404s on a freshly pasted link.
-                    try:
-                        await cache_format(url, response)
-                    except Exception as exc:
-                        logger.warning(f"Could not cache resolved format: {exc}")
-                    startup_timing.record_resolve(
-                        url, (time.monotonic() - started) * 1000, startup_timing.RESOLVE_EXTRACTED,
-                        attempts=attempt, lent_by=cookie_owner if cookie_owner != user_email else None)
-                    return response
+            exit_opts = dict(base_opts)
+            if exit_node is not None:
+                try:
+                    proxy_url = await egress.runtime_proxy_url(exit_node)
+                except Exception as exc:
+                    saw_proxy_error = True
+                    last_error = str(exc)
+                    egress.record_exit_result(exit_node.id, ok=False, reason=last_error)
+                    logger.warning(
+                        "YouTube exit %s (%s) could not start for %s: %s; trying next exit",
+                        exit_node.id, exit_node.country or "custom", url, last_error[:150],
+                    )
+                    continue
+                exit_opts['proxy'] = ytdlp_proxy_url(proxy_url)
+                logger.info(
+                    "Routing YouTube resolve via exit %s (%s, %s)",
+                    exit_node.id, exit_node.country or "custom", redact_proxy_url(proxy_url),
+                )
 
-                logger.info(f"{label}: no playable formats")
-            except Exception as e:
-                last_error = str(e)
-                logger.info(f"{label} failed: {last_error[:150]}")
+            # The player client is deliberately not pinned. Lists such as
+            # ['mweb', 'web'] or ['tv'] now return storyboard images and no media,
+            # because YouTube expects per-client tokens a fixed list does not carry.
+            # yt-dlp keeps its own client selection current, so the choice is left
+            # to it; the only variation worth trying is where the challenge script
+            # comes from.
+            # First attempt uses the Deno runtime in the image to solve the
+            # JavaScript challenge; the second lets yt-dlp fetch the challenge
+            # script from GitHub in case the local runtime cannot run it.
+            #
+            # `remote_components` must be an iterable of component strings such as
+            # ['ejs:github']: yt-dlp passes it to `set(...)`, so a bare string
+            # ('ejs:github') splits into single characters and is silently ignored.
+            attempts = [
+                ("local challenge runtime", dict(exit_opts)),
+                ("remote challenge components", {**exit_opts, 'remote_components': ['ejs:github']}),
+            ]
+
+            switch_exit = False
+            for label, ydl_opts in attempts:
+                total_attempts += 1
+                attempt_logger = _CapturingYtdlpLogger(logger)
+                ydl_opts['logger'] = attempt_logger
+                try:
+                    tracking_sink = attach_tracking_capture(ydl_opts) if capture_history else None
+                    attempt_started = time.monotonic()
+                    info = await asyncio.to_thread(_extract_with_options, url, ydl_opts)
+                    logger.info("%s took %.0f ms for %s", label,
+                                (time.monotonic() - attempt_started) * 1000, url)
+                    if tracking_sink:
+                        history_reporter.remember_captured(cookie_owner, url, tracking_sink)
+                    stream_info = _extract_stream_url(info)
+
+                    if stream_info and stream_info.get('url'):
+                        response = _build_resolve_response(url, info, stream_info)
+                        # The stream URLs are bound to the session whose cookies
+                        # fetched them and the exit IP that signed them; every
+                        # later fetch of them must carry the same cookies and
+                        # exit, whoever asks. See services/stream_owner.
+                        response[stream_owner.RESOLVED_BY_KEY] = cookie_owner if has_cookies else None
+                        if exit_node is not None:
+                            response[stream_owner.RESOLVED_EXIT_KEY] = exit_node.id
+                            if exit_node.country:
+                                response[stream_owner.RESOLVED_EXIT_COUNTRY_KEY] = exit_node.country
+                            egress.record_exit_result(exit_node.id, ok=True)
+                        stream_owner.remember(response)
+                        # Cache it so /api/dash-manifest can build a manifest for
+                        # this video without resolving it again. Without this the
+                        # manifest endpoint 404s on a freshly pasted link.
+                        try:
+                            await cache_format(url, response)
+                        except Exception as exc:
+                            logger.warning(f"Could not cache resolved format: {exc}")
+                        startup_timing.record_resolve(
+                            url, (time.monotonic() - started) * 1000, startup_timing.RESOLVE_EXTRACTED,
+                            attempts=total_attempts, lent_by=cookie_owner if cookie_owner != user_email else None)
+                        return response
+
+                    classified = classify_ytdlp_failure(None, "", attempt_logger.messages)
+                    if classified.is_geo_blocked and exit_node is not None:
+                        saw_geo_block = True
+                        last_error = classified.reason or "Video is geo-blocked"
+                        logger.warning(
+                            "YouTube geo-blocked via exit %s (%s) for %s; trying next exit",
+                            exit_node.id, exit_node.country or "custom", url,
+                        )
+                        if classified.available_countries:
+                            preferred = set(classified.available_countries)
+                            exit_candidates[exit_idx:] = sorted(
+                                exit_candidates[exit_idx:],
+                                key=lambda n: 0 if (n and n.country in preferred) else 1,
+                            )
+                        switch_exit = True
+                        break
+                    logger.info(f"{label}: no playable formats")
+                except Exception as e:
+                    last_error = str(e)
+                    classified = classify_ytdlp_failure(e, last_error, attempt_logger.messages)
+                    if exit_node is not None and classified.is_geo_blocked:
+                        saw_geo_block = True
+                        logger.warning(
+                            "YouTube geo-blocked via exit %s (%s) for %s; trying next exit",
+                            exit_node.id, exit_node.country or "custom", url,
+                        )
+                        if classified.available_countries:
+                            preferred = set(classified.available_countries)
+                            exit_candidates[exit_idx:] = sorted(
+                                exit_candidates[exit_idx:],
+                                key=lambda n: 0 if (n and n.country in preferred) else 1,
+                            )
+                        switch_exit = True
+                        break
+                    if exit_node is not None and classified.is_proxy_error:
+                        saw_proxy_error = True
+                        egress.record_exit_result(exit_node.id, ok=False, reason=classified.reason)
+                        logger.warning(
+                            "YouTube exit %s (%s) transport error for %s: %s; trying next exit",
+                            exit_node.id, exit_node.country or "custom", url, last_error[:150],
+                        )
+                        switch_exit = True
+                        break
+                    logger.info(f"{label} failed: {last_error[:150]}")
+
+            if not switch_exit:
+                # Non-geo, non-proxy failure (e.g., private, deleted, or age-restricted):
+                # switching regions will not unlock it, so stop here.
+                break
 
     startup_timing.record_resolve(url, (time.monotonic() - started) * 1000,
-                                  startup_timing.RESOLVE_FAILED, attempts=len(attempts))
+                                  startup_timing.RESOLVE_FAILED, attempts=total_attempts)
     if last_error and "Sign in to confirm your age" in last_error:
         raise HTTPException(status_code=403, detail=(
             "Age-restricted video, and the signed-in account could not confirm the age." if has_cookies
@@ -913,6 +1092,16 @@ async def _resolve_video(user_email: Optional[str], url: str, user_agent: str = 
         # right now. Saying so is the difference between a member retrying
         # the same link and asking someone to open the room.
         raise HTTPException(status_code=403, detail=SIGNED_OUT_REFUSAL)
+    if saw_geo_block:
+        raise HTTPException(
+            status_code=451,
+            detail="This YouTube video is geo-blocked in all configured regions.",
+        )
+    if saw_proxy_error:
+        raise HTTPException(
+            status_code=502,
+            detail="All configured YouTube proxy/VPN exits failed to connect.",
+        )
 
     raise HTTPException(status_code=400, detail="Could not resolve a playable stream URL.")
 
@@ -1049,7 +1238,8 @@ async def dash_manifest(request: Request, url: str, room: str = None):
             url, cached, room_id,
             min_lifetime=STREAM_URL_SERVE_MIN_SECONDS,
             user_email=user_email,
-            user_agent=request.headers.get("user-agent") or DEFAULT_USER_AGENT)
+            user_agent=request.headers.get("user-agent") or DEFAULT_USER_AGENT,
+            client_country=await geoip.country_from_request(request) if is_youtube_url(url) else None)
         if cached is None:
             raise HTTPException(status_code=422,
                                 detail="Video stream URLs could not be refreshed")
@@ -1362,7 +1552,23 @@ async def proxy_stream(
         outgoing_headers["Cookie"] = fetcher.cookie
     cache_identity = fetcher.cache_identity
 
-    segment_client = await get_proxy_client()
+    base_client = await get_proxy_client()
+    bound_exit = stream_owner.exit_of(url)
+    proxy_country = (
+        await geoip.country_from_request(request)
+        if not bound_exit and is_youtube_url(url)
+        else None
+    )
+    try:
+        segment_client = await egress.http_client_for_url(
+            url,
+            base_client,
+            exit_id=bound_exit,
+            user_email=user_email,
+            client_country=proxy_country,
+        )
+    except NoExitAvailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     try:
         if is_hls_manifest:
@@ -1888,6 +2094,10 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str):
     # For the logs: a seek seconds after joining is a player starting up,
     # not a viewer choosing a position (see the "seek" handler below).
     socket_opened_at = time.monotonic()
+    # Submitting user's country for geo-aware YouTube exit selection when
+    # queueing or playing videos over this socket.
+    ws_client_country = await geoip.country_from_request(websocket)
+    websocket.client_country = ws_client_country
     # A room restored from the database, or one whose last member left
     # mid-video, has no segments loaded yet.
     sponsor_skipper.ensure_loaded(room_id)
@@ -1897,7 +2107,8 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str):
     for entry in list(manager.room_states.get(room_id, {}).get("queue", [])):
         if entry.get("pending") and entry.get("original_url"):
             _run_detached(_resolve_queued(room_id, entry["original_url"],
-                                          entry.get("added_by") or user_email))
+                                          entry.get("added_by") or user_email,
+                                          client_country=ws_client_country))
     MAX_WS_MESSAGE_SIZE = 100 * 1024  # 100KB
     try:
         while True:
@@ -1996,7 +2207,8 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str):
                 await manager.broadcast_queue(room_id)
                 if pending is not None:
                     _run_detached(_resolve_queued(room_id, pending["original_url"], user_email, websocket,
-                                                  websocket.headers.get("user-agent")))
+                                                  websocket.headers.get("user-agent"),
+                                                  client_country=ws_client_country))
                 else:
                     requeued = queue[-1] if queue else None
                     if requeued:
@@ -2053,7 +2265,8 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str):
                 if next_v:
                     await publish_room_activity(
                         room_id, "video_started", user_email, next_v)
-                    _run_detached(_start_entry(room_id, next_v, user_email))
+                    _run_detached(_start_entry(room_id, next_v, user_email,
+                                               client_country=ws_client_country))
 
             elif msg_type == "video_ended":
                 # `original_url` names the video the sender's player finished;
@@ -2075,7 +2288,8 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str):
                     if next_v:
                         await publish_room_activity(
                             room_id, "video_started", None, next_v)
-                        _run_detached(_start_entry(room_id, next_v, user_email))
+                        _run_detached(_start_entry(room_id, next_v, user_email,
+                                                   client_country=ws_client_country))
                     else:
                         await manager.broadcast({"type": "set_video", "payload": {"video_data": None}}, room_id)
                         sponsor_skipper.video_changed(room_id)

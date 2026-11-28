@@ -325,7 +325,7 @@ FORMAT_CACHE_LIVE_TTL_SECONDS = 300
 # client renders, a renamed one). Entries written under another version are
 # treated as misses: otherwise a deploy that adds a field stays invisible
 # for every already-cached video until its TTL runs out.
-FORMAT_CACHE_SCHEMA_VERSION = 2
+FORMAT_CACHE_SCHEMA_VERSION = 3
 
 # PO token provider (bgutil) for YouTube.
 #
@@ -590,6 +590,64 @@ PERSISTENT_LOG_BACKUPS = 3
 # warning: a player starting up publishing its start position as a seek
 # (a refresh moving the room) looks exactly like this.
 SEEK_SOON_AFTER_JOIN_SECONDS = 15
+
+# --- YouTube VPN / Proxy Exit Routing & Per-User BYO Egress -----------------
+# Server-side exits route YouTube extraction and IP-bound media fetches away
+# from the hosting server's direct IP and automatically fail over across
+# regions when YouTube geo-blocks a video.
+YOUTUBE_VPN_ENABLED = _env_flag("YOUTUBE_VPN_ENABLED", False)
+# Optional JSON array of exit objects (authenticated proxies and/or WireGuard
+# sidecars/configs). Overrides the default DE/JP sidecar pool when set.
+YOUTUBE_EXITS_JSON = os.environ.get("YOUTUBE_EXITS", "").strip()
+# Optional path to a JSON file containing the exit array (keeps credentials
+# out of container environment inspection).
+YOUTUBE_EXITS_FILE = os.environ.get("YOUTUBE_EXITS_FILE", "").strip()
+# When true, YouTube requests are refused if no proxy/VPN exit is configured
+# rather than falling back to the hosting server's direct IP. Defaults to on
+# whenever YOUTUBE_VPN_ENABLED or YOUTUBE_EXITS is configured.
+_require_exit_raw = os.environ.get("YOUTUBE_REQUIRE_EXIT", "").strip()
+YOUTUBE_REQUIRE_EXIT = (
+    _require_exit_raw.lower() in ("true", "1", "yes", "on")
+    if _require_exit_raw
+    else bool(YOUTUBE_VPN_ENABLED or YOUTUBE_EXITS_JSON or YOUTUBE_EXITS_FILE)
+)
+# Optional shared SOCKS5 auth credentials for the built-in wg-exit-de / wg-exit-jp
+# sidecars when auto-wired via YOUTUBE_VPN_ENABLED=true.
+WG_EXIT_PROXY_USER = os.environ.get("WG_EXIT_PROXY_USER", "").strip()
+WG_EXIT_PROXY_PASS = os.environ.get("WG_EXIT_PROXY_PASS", "").strip()
+WG_EXIT_DE_HOST = os.environ.get("WG_EXIT_DE_HOST", "wg-exit-de").strip()
+WG_EXIT_DE_PORT = int(os.environ.get("WG_EXIT_DE_PORT", "1080"))
+WG_EXIT_JP_HOST = os.environ.get("WG_EXIT_JP_HOST", "wg-exit-jp").strip()
+WG_EXIT_JP_PORT = int(os.environ.get("WG_EXIT_JP_PORT", "1080"))
+# Brief cooldown after a server exit hits a transport/proxy error so other
+# healthy exits are tried first while the unhealthy one is still retried last.
+YOUTUBE_EXIT_FAILURE_COOLDOWN_SECONDS = 60.0
+
+# GeoIP lookup for mapping a submitting user's IP to the closest configured
+# exit when Cloudflare's CF-IPCountry header is absent.
+GEOIP_LOOKUP_URL = os.environ.get("GEOIP_LOOKUP_URL", "https://api.country.is/{ip}").strip()
+GEOIP_TIMEOUT_SECONDS = 2.0
+GEOIP_CACHE_TTL_SECONDS = 24 * 3600
+GEOIP_CACHE_MAX_ENTRIES = 4096
+
+# Per-user Bring-Your-Own Proxy & WireGuard configuration.
+USER_EGRESS_SECRET = os.environ.get("USER_EGRESS_SECRET", "").strip()
+USER_EGRESS_KEY_FILE = os.environ.get("USER_EGRESS_KEY_FILE", os.path.join("data", ".egress.key"))
+USER_EGRESS_PROXY_MAX_LENGTH = 1024
+USER_WG_MAX_BYTES = 16 * 1024  # 16 KB cap for uploaded WireGuard .conf files
+USER_WG_MAX_ACTIVE_TUNNELS = 16
+USER_WG_IDLE_TTL_SECONDS = 15 * 60
+USER_WG_STARTUP_TIMEOUT_SECONDS = 5.0
+WIREPROXY_BINARY = os.environ.get("WIREPROXY_BINARY", "wireproxy")
+# Bind 127.0.0.1 locally; in Docker Compose set USER_WG_BIND_HOST=0.0.0.0 and
+# USER_WG_ADVERTISE_HOST=backend so bgutil-provider can mint PO tokens via the
+# same authenticated per-user tunnel over the private watch_net bridge.
+USER_WG_BIND_HOST = os.environ.get("USER_WG_BIND_HOST", "127.0.0.1").strip()
+USER_WG_ADVERTISE_HOST = os.environ.get("USER_WG_ADVERTISE_HOST", "127.0.0.1").strip()
+YOUTUBE_EGRESS_TEST_URL = os.environ.get(
+    "YOUTUBE_EGRESS_TEST_URL", "https://www.youtube.com/generate_204"
+).strip()
+YOUTUBE_EGRESS_TEST_TIMEOUT_SECONDS = 10.0
 
 # Ensure directories exist
 for directory in [CACHE_DIR, "data", YTDLP_CACHE_DIR]:

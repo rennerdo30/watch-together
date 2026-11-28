@@ -44,6 +44,7 @@ from core.config import (
     YOUTUBE_HISTORY_TRACKING_CACHE_MAX_ENTRIES,
     YOUTUBE_HISTORY_TRACKING_CACHE_TTL_SECONDS,
 )
+from services.egress import egress, ytdlp_proxy_url
 from services.resolver import build_ydl_opts
 from services.sponsorblock import youtube_video_id
 from services.user_cookies import cookie_file, get_cookie_header
@@ -162,6 +163,13 @@ async def capture_tracking_urls(original_url: str, cookie_path: str,
     extractor_args["youtube"] = youtube_args
     opts["extractor_args"] = extractor_args
     sink = attach_tracking_capture(opts)
+
+    planned = await egress.plan_exits()
+    if planned:
+        try:
+            opts["proxy"] = ytdlp_proxy_url(await egress.runtime_proxy_url(planned[0]))
+        except Exception as exc:
+            logger.debug("History: could not attach YouTube exit proxy: %s", exc)
 
     def extract() -> None:
         with yt_dlp.YoutubeDL(opts) as ydl:
@@ -518,7 +526,15 @@ class HistoryReporter:
             self._sessions.pop((session.room_id, session.user_email), None)
             raise asyncio.CancelledError
         try:
-            response = await self._http().get(url, headers={"Cookie": cookie_header})
+            client = self._http()
+            if self._transport is None:
+                client = await egress.http_client_for_url(
+                    url, client, user_email=session.user_email
+                )
+            response = await client.get(
+                url,
+                headers={"Cookie": cookie_header, "User-Agent": DEFAULT_USER_AGENT},
+            )
         except httpx.HTTPError as exc:
             logger.warning("History: ping failed for %s: %s", session.user_email, exc)
             return

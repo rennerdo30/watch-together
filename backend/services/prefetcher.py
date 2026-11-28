@@ -14,6 +14,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 
 from services.cache import memory_cache, get_segment_cache_key, is_audio_url, mark_content_active
+from services.egress import egress
 from services.upstream import open_upstream_stream
 from services import inflight, stream_owner
 from services.gvs_range import rewrite_range
@@ -131,7 +132,10 @@ class PrefetchSession:
                 if cookie:
                     headers['Cookie'] = cookie
                 async with _read_ahead_slots:
-                    resp, _pinned = await open_upstream_stream(self._client, url, headers)
+                    fetch_client = await egress.http_client_for_url(
+                        url, self._client, exit_id=stream_owner.exit_of(self.manifest_url)
+                    )
+                    resp, _pinned = await open_upstream_stream(fetch_client, url, headers)
                     try:
                         if resp.status_code != 200 or resp.headers.get("content-encoding", "identity") != "identity":
                             return
@@ -247,7 +251,8 @@ async def prefetch_bytes(client: httpx.AsyncClient, url: str, start: int, end: i
             if already_there():
                 return
             with inflight.fetching(url, start, end, fetcher.cache_identity):
-                resp, _ = await open_upstream_stream(client, fast_range.url if fast_range else url, headers)
+                fetch_client = await egress.http_client_for_url(url, client)
+                resp, _ = await open_upstream_stream(fetch_client, fast_range.url if fast_range else url, headers)
                 try:
                     if resp.status_code not in (200, 206) or resp.headers.get("content-encoding", "identity") != "identity":
                         logger.debug("Prefetch of %s answered %s", url[:60], resp.status_code)

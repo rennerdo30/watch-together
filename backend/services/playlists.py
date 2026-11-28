@@ -14,6 +14,12 @@ from urllib.parse import parse_qs, urlencode, urlparse
 import yt_dlp
 
 from core.config import YTDLP_CACHE_DIR
+from services.egress import (
+    classify_ytdlp_failure,
+    egress,
+    redact_proxy_url,
+    ytdlp_proxy_url,
+)
 from services.resolver import build_ydl_opts
 from services.user_cookies import cookie_file, is_signed_in
 from services.video_identity import queue_video_identity, youtube_video_id
@@ -71,11 +77,17 @@ def _extract_flat(url: str, options: dict) -> dict:
         return info
 
 
-async def discover(url: str, requester: str, user_agent: Optional[str] = None) -> dict:
+async def discover(
+    url: str,
+    requester: str,
+    user_agent: Optional[str] = None,
+    *,
+    client_country: Optional[str] = None,
+) -> dict:
     """Read at most 151 flat entries with only the requester's own cookies."""
     canonical = canonical_playlist_url(url)
-    options = build_ydl_opts(None, user_agent)
-    options.update({
+    base_options = build_ydl_opts(None, user_agent)
+    base_options.update({
         "noplaylist": False,
         "extract_flat": "in_playlist",
         "playlist_items": f"1:{MAX_PLAYLIST_VIDEOS + 1}",
@@ -84,13 +96,59 @@ async def discover(url: str, requester: str, user_agent: Optional[str] = None) -
     })
     os.makedirs(YTDLP_CACHE_DIR, exist_ok=True)
     owner = requester if is_signed_in(requester, canonical) else None
+    planned_exits = await egress.plan_exits(
+        user_email=requester, client_country=client_country
+    )
+    if not planned_exits and egress.require_exit:
+        raise PlaylistError("No YouTube proxy/VPN exit is configured.", 503)
+
+    exit_candidates: list = list(planned_exits) if planned_exits else [None]
+    info = None
+    last_exc: Optional[Exception] = None
+    saw_geo_block = False
+
     async with cookie_file(owner) as cookie_path:
         if cookie_path:
-            options["cookiefile"] = cookie_path
-        try:
-            info = await asyncio.to_thread(_extract_flat, canonical, options)
-        except Exception as exc:
-            raise PlaylistError("Could not read this playlist.", 400) from exc
+            base_options["cookiefile"] = cookie_path
+        idx = 0
+        while idx < len(exit_candidates):
+            exit_node = exit_candidates[idx]
+            idx += 1
+            options = dict(base_options)
+            if exit_node is not None:
+                try:
+                    proxy_url = await egress.runtime_proxy_url(exit_node)
+                except Exception as exc:
+                    egress.record_exit_result(exit_node.id, ok=False, reason=str(exc))
+                    last_exc = exc
+                    continue
+                options["proxy"] = ytdlp_proxy_url(proxy_url)
+            try:
+                info = await asyncio.to_thread(_extract_flat, canonical, options)
+                if exit_node is not None:
+                    egress.record_exit_result(exit_node.id, ok=True)
+                break
+            except Exception as exc:
+                last_exc = exc
+                classified = classify_ytdlp_failure(exc, str(exc))
+                if exit_node is not None and (classified.is_geo_blocked or classified.is_proxy_error):
+                    if classified.is_geo_blocked:
+                        saw_geo_block = True
+                        if classified.available_countries:
+                            preferred = set(classified.available_countries)
+                            rest = exit_candidates[idx:]
+                            exit_candidates[idx:] = sorted(
+                                rest, key=lambda n: 0 if (n and n.country in preferred) else 1
+                            )
+                    else:
+                        egress.record_exit_result(exit_node.id, ok=False, reason=classified.reason)
+                    continue
+                raise PlaylistError("Could not read this playlist.", 400) from exc
+
+    if info is None:
+        if saw_geo_block:
+            raise PlaylistError("This playlist is geo-blocked in all configured regions.", 451) from last_exc
+        raise PlaylistError("Could not read this playlist.", 400) from last_exc
     if not isinstance(info, dict) or info.get("_type") != "playlist":
         raise PlaylistError("This URL did not return a playlist.")
     count = info.get("playlist_count") or info.get("entry_count")

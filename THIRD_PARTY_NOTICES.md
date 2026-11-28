@@ -35,6 +35,7 @@ Besides this project's code, the backend image contains:
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Unlicense | https://github.com/yt-dlp/yt-dlp |
 | [bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider) (yt-dlp plugin) | GPL-3.0 | https://github.com/Brainicism/bgutil-ytdlp-pot-provider |
 | [yt-dlp-get-pot](https://github.com/coletdjnz/yt-dlp-get-pot) (yt-dlp plugin) | Unlicense | https://github.com/coletdjnz/yt-dlp-get-pot |
+| [wireproxy](https://github.com/windtf/wireproxy) (userspace WireGuard SOCKS5 proxy) | ISC | https://github.com/windtf/wireproxy |
 | FFmpeg, as packaged by Debian | LGPL-2.1+ / GPL-2.0+ (Debian's build) | `apt-get source ffmpeg`, or https://sources.debian.org/src/ffmpeg/ |
 | Python, Debian base system | PSF and the respective Debian package licences | https://sources.debian.org/ |
 | Python dependencies in `backend/requirements.txt` | MIT, BSD, Apache-2.0, MPL-2.0 (certifi) and similar | PyPI |

@@ -9,6 +9,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     unzip \
     && rm -rf /var/lib/apt/lists/*
 
+# Userspace WireGuard client for per-user BYO WireGuard configs and local
+# WireGuard exits (needs no CAP_NET_ADMIN, /dev/net/tun, or root).
+ARG TARGETARCH
+ARG WIREPROXY_VERSION=v1.1.3
+RUN case "${TARGETARCH}" in \
+        amd64) SHA256="e88c1d090740373fc606c1bafd81d9a5eadc642cce5667616e20e9d7a444f51c" ;; \
+        arm64) SHA256="370e00bd2167960d1ecd1c3c1439715bbaa94a0a110a2040468670c9af6021b6" ;; \
+        *) echo "Unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+       esac \
+    && curl -fsSL -o /tmp/wireproxy.tar.gz \
+        "https://github.com/windtf/wireproxy/releases/download/${WIREPROXY_VERSION}/wireproxy_linux_${TARGETARCH}.tar.gz" \
+    && echo "${SHA256}  /tmp/wireproxy.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/wireproxy.tar.gz -C /usr/local/bin wireproxy \
+    && chmod 0755 /usr/local/bin/wireproxy \
+    && rm -f /tmp/wireproxy.tar.gz
+
 # Create non-root user FIRST (before installing Deno)
 RUN addgroup --system --gid 1001 appgroup && \
     adduser --system --uid 1001 --ingroup appgroup appuser

@@ -220,6 +220,28 @@ else
 			fi
 			;;
 	esac
+	YOUTUBE_VPN_VALUE="$(browser_setting YOUTUBE_VPN_ENABLED)"
+	case "$(printf '%s' "$YOUTUBE_VPN_VALUE" | tr 'A-Z' 'a-z')" in
+		1|true|yes|on)
+			missing_wg=$($SSH "
+				for f in de.conf jp.conf; do
+					[ -r ${REMOTE}/wireguard/\$f ] || echo \$f
+				done
+			")
+			if [ -n "$missing_wg" ]; then
+				red "  ✗ YOUTUBE_VPN_ENABLED=true, but WireGuard config(s) are missing on ${SSH_HOST}:"
+				echo "$missing_wg" | while read -r f; do red "    - ${REMOTE}/wireguard/${f}"; done
+				red ""
+				red "  Upload them with mode 600 before deploying:"
+				red "    ssh ${SSH_USER}@${SSH_HOST} 'mkdir -p ${REMOTE}/wireguard && chmod 700 ${REMOTE}/wireguard'"
+				red "    scp wireguard/de.conf wireguard/jp.conf ${SSH_USER}@${SSH_HOST}:${REMOTE}/wireguard/"
+				red "    ssh ${SSH_USER}@${SSH_HOST} 'chmod 600 ${REMOTE}/wireguard/*.conf'"
+				exit 1
+			fi
+			COMPOSE="${COMPOSE} --profile vpn"
+			green "  ✓ YouTube VPN exits: on (wg-exit-de, wg-exit-jp)"
+			;;
+	esac
 	# Refuse to build onto a nearly full disk: the build itself needs room,
 	# and a full disk takes SQLite down with it ("database or disk is full"
 	# on every room save), which looks like the app being broken.

@@ -23,6 +23,7 @@ from urllib.parse import quote
 import httpx
 
 from services.cache import stream_identity, memory_cache, get_segment_cache_key, is_audio_url
+from services.egress import egress
 from services.gvs_range import rewrite_range
 from services import startup_timing, stream_owner
 from services.mp4_index import Mp4Index, SegmentTable, parse_index, parse_segment_table, index_span
@@ -127,8 +128,10 @@ async def _probe_index_locked(
         if not fast:
             request_headers["Range"] = f"bytes=0-{length - 1}"
         try:
+            target_url = fast.url if fast else url
+            probe_client = await egress.http_client_for_url(url, client)
             response, _pinned = await open_upstream_stream(
-                client, fast.url if fast else url, request_headers)
+                probe_client, target_url, request_headers)
             try:
                 body = await response.aread()
             finally:

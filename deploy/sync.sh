@@ -96,6 +96,8 @@ run_rsync() {
 			--exclude='*.har' \
 			--exclude='*.bak' \
 			--exclude='.DS_Store' \
+			--include='wireguard/example.conf' \
+			--exclude='wireguard/*.conf' \
 			"$@" && return 0
 		rc=$?
 		case "$RSYNC_RETRY_CODES" in
@@ -127,7 +129,7 @@ ssh "${SSH_OPTS[@]}" "${SSH_USER}@${SSH_HOST}" "mkdir -p ${REMOTE}"
 # Directory sources also keep `--delete` scoped: it prunes only within each
 # transferred directory and never touches unrelated entries at the
 # destination root (such as .env).
-run_rsync deploy backend frontend nginx extension "${DEST}"
+run_rsync deploy backend frontend nginx extension wireguard "${DEST}"
 
 echo "✓ sync complete"
 

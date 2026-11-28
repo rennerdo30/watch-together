@@ -12,6 +12,7 @@ uvicorn[standard]==0.54.0
 yt-dlp==2026.11.23
 websockets==17.3
 httpx==0.28.1
+socksio==1.0.0
 aiofiles==25.1.0
 bgutil-ytdlp-pot-provider==2.0.2
 aiosqlite==0.22.1

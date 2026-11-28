@@ -44,6 +44,7 @@ from core.config import (
 )
 from services import stream_owner
 from services.cache import stream_identity
+from services.egress import egress
 from services.gvs_range import rewrite_range
 from services.upstream import UnsafeUpstreamError, open_upstream_stream
 
@@ -200,7 +201,8 @@ async def read_stream(client: httpx.AsyncClient, url: str, owner: Optional[str],
             headers["Cookie"] = fetcher.cookie
         if not fast:
             headers["Range"] = f"bytes={start}-{end}"
-        response, _pinned = await open_upstream_stream(client, fast.url if fast else url, headers)
+        fetch_client = await egress.http_client_for_url(url, client)
+        response, _pinned = await open_upstream_stream(fetch_client, fast.url if fast else url, headers)
         try:
             if response.headers.get("content-encoding", "identity") != "identity":
                 raise LoudnessUnavailable("upstream compressed the stream")

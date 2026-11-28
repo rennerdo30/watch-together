@@ -29,6 +29,7 @@ from services.playback_quality import history as playback_history, verdict as pl
 from services.startup_timing import history as startup_history
 from services.client_errors import history as client_error_history
 from services.ytdlp_updater import updater as ytdlp_updater
+from services.egress import egress as youtube_egress
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +118,7 @@ async def admin_overview(request: Request, response: Response):
         # and 90th percentiles; the same events are INFO lines in the log.
         "startup_timing": startup_history.snapshot(limit=config.ADMIN_STARTUP_TIMING_LIMIT),
         "yt_dlp": ytdlp_updater.snapshot(),
+        "youtube_exits": youtube_egress.admin_snapshot(),
     }
 
 

@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from connection_manager import manager
 from core.security import get_user_from_request
 from services import playlists
+from services.geoip import geoip
 from services.video_identity import queue_video_identity
 
 
@@ -38,8 +39,17 @@ def _authorized(room_id: str, request: Request) -> str:
 @router.post("/preview")
 async def preview_playlist(room_id: str, body: PreviewRequest, request: Request) -> dict:
     user = _authorized(room_id, request)
+    client_country = await geoip.country_from_request(request)
     try:
-        found = await playlists.discover(body.url, user, request.headers.get("user-agent"))
+        if client_country is not None:
+            found = await playlists.discover(
+                body.url, user, request.headers.get("user-agent"),
+                client_country=client_country,
+            )
+        else:
+            found = await playlists.discover(
+                body.url, user, request.headers.get("user-agent"),
+            )
     except playlists.PlaylistError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     _authorized(room_id, request)  # An extraction can outlive a role change.
@@ -50,15 +60,21 @@ async def preview_playlist(room_id: str, body: PreviewRequest, request: Request)
 
 
 async def _resolve_batch(room_id: str, requester: str, entries: list[dict],
-                         user_agent: str | None) -> None:
+                         user_agent: str | None,
+                         client_country: str | None = None) -> None:
     import main
 
     limit = asyncio.Semaphore(4)
 
     async def one(entry: dict) -> None:
         async with limit:
-            await main._resolve_queued(room_id, entry["original_url"], requester,
-                                       user_agent=user_agent)
+            if client_country is not None:
+                await main._resolve_queued(room_id, entry["original_url"], requester,
+                                           user_agent=user_agent,
+                                           client_country=client_country)
+            else:
+                await main._resolve_queued(room_id, entry["original_url"], requester,
+                                           user_agent=user_agent)
 
     await asyncio.gather(*(one(entry) for entry in entries))
 
@@ -96,7 +112,9 @@ async def confirm_playlist(room_id: str, body: ConfirmRequest, request: Request)
         preview.result = result
         if added:
             await manager.broadcast_queue(room_id)
+            client_country = await geoip.country_from_request(request)
             import main
             main._run_detached(_resolve_batch(room_id, user, added,
-                                              request.headers.get("user-agent")))
+                                              request.headers.get("user-agent"),
+                                              client_country=client_country))
         return result

@@ -48,6 +48,10 @@ coverage/
 # Deployment target (host address / login) — never committed.
 deploy/target*.env
 !deploy/target.env.example
+# WireGuard configs contain private keys — never committed.
+wireguard/*.conf
+!wireguard/example.conf
+backend/data/.egress.key
 test-results/
 # Reproducibly built from pinned npm dependencies by predev/prebuild.
 frontend/public/upscaling/

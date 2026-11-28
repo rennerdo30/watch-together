@@ -91,6 +91,21 @@ services:
       # else reads these, because screen sharing is carried by the backend
       # itself and no browser is handed ICE servers any more.
       WEBRTC_TURN_URL: ${WEBRTC_TURN_URL:-}
+      # YouTube VPN / proxy exit routing (DE & JP WireGuard sidecars and/or
+      # authenticated proxies in YOUTUBE_EXITS, plus encrypted per-user BYO).
+      YOUTUBE_VPN_ENABLED: ${YOUTUBE_VPN_ENABLED:-false}
+      YOUTUBE_EXITS: ${YOUTUBE_EXITS:-}
+      YOUTUBE_EXITS_FILE: ${YOUTUBE_EXITS_FILE:-}
+      YOUTUBE_REQUIRE_EXIT: ${YOUTUBE_REQUIRE_EXIT:-}
+      WG_EXIT_PROXY_USER: ${WG_EXIT_PROXY_USER:-}
+      WG_EXIT_PROXY_PASS: ${WG_EXIT_PROXY_PASS:-}
+      GEOIP_LOOKUP_URL: ${GEOIP_LOOKUP_URL:-https://api.country.is/{ip}}
+      USER_EGRESS_SECRET: ${USER_EGRESS_SECRET:-}
+      # Bind per-user wireproxy tunnels on the internal bridge with random
+      # per-tunnel SOCKS5 auth so bgutil-provider can mint PO tokens via the
+      # same exit IP. Nothing on backend is published to the host.
+      USER_WG_BIND_HOST: "0.0.0.0"
+      USER_WG_ADVERTISE_HOST: backend
     volumes:
       # SQLite database and the segment cache. Cookies are never on it.
       - backend_data:/app/data
@@ -118,6 +133,56 @@ services:
       resources:
         limits:
           memory: 512M
+          cpus: '0.5'
+
+  # Userspace WireGuard SOCKS5 exit sidecars for geo-aware YouTube routing.
+  # Activated automatically by deploy.sh when YOUTUBE_VPN_ENABLED=true and
+  # /opt/watch-together/wireguard/{de,jp}.conf exist on the host (mode 0600).
+  # Runs completely in userspace (wireproxy), requiring no CAP_NET_ADMIN.
+  wg-exit-de:
+    build:
+      context: ../wireguard
+    image: watch-together/wg-exit:latest
+    profiles: [ vpn ]
+    restart: unless-stopped
+    logging: *capped_logs
+    dns: *doh_resolver
+    depends_on:
+      - dns
+    volumes:
+      - ../wireguard/de.conf:/etc/wireguard/wg.conf:ro
+    environment:
+      WG_PROXY_USER: ${WG_EXIT_PROXY_USER:-}
+      WG_PROXY_PASS: ${WG_EXIT_PROXY_PASS:-}
+    networks: [ watch_net ]
+    expose: [ "1080" ]
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+          cpus: '0.5'
+
+  wg-exit-jp:
+    build:
+      context: ../wireguard
+    image: watch-together/wg-exit:latest
+    profiles: [ vpn ]
+    restart: unless-stopped
+    logging: *capped_logs
+    dns: *doh_resolver
+    depends_on:
+      - dns
+    volumes:
+      - ../wireguard/jp.conf:/etc/wireguard/wg.conf:ro
+    environment:
+      WG_PROXY_USER: ${WG_EXIT_PROXY_USER:-}
+      WG_PROXY_PASS: ${WG_EXIT_PROXY_PASS:-}
+    networks: [ watch_net ]
+    expose: [ "1080" ]
+    deploy:
+      resources:
+        limits:
+          memory: 128M
           cpus: '0.5'
 
   frontend:

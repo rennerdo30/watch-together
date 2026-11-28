@@ -137,6 +137,20 @@ def init_database():
         """
         DROP TABLE IF EXISTS user_cookies
         """,
+        # Version 10: Per-user Bring-Your-Own YouTube proxy / WireGuard config.
+        # Sensitive fields (proxy credentials, WireGuard private/preshared keys)
+        # live encrypted in `config_encrypted`; `meta` holds only redacted display
+        # summaries (endpoint host, address, public key prefix).
+        """
+        CREATE TABLE IF NOT EXISTS user_egress (
+            user_email TEXT PRIMARY KEY,
+            mode TEXT NOT NULL DEFAULT 'auto',
+            fallback_to_server INTEGER NOT NULL DEFAULT 1,
+            config_encrypted TEXT NOT NULL DEFAULT '',
+            meta TEXT NOT NULL DEFAULT '{}',
+            updated_at REAL
+        )
+        """,
     ]
     
     import time
@@ -388,6 +402,73 @@ async def save_user_settings(user_email: str, settings: Dict[str, Any]) -> None:
                 settings = excluded.settings,
                 updated_at = excluded.updated_at
         """, (user_email, json.dumps(settings), now))
+        await db.commit()
+
+
+# ============================================================================
+# User Egress (BYO Proxy / WireGuard) Operations
+# ============================================================================
+
+async def get_user_egress(user_email: str) -> Optional[Dict[str, Any]]:
+    """Return a user's stored BYO egress record, or None if unset."""
+    async with get_async_db() as db:
+        cursor = await db.execute(
+            "SELECT mode, fallback_to_server, config_encrypted, meta, updated_at "
+            "FROM user_egress WHERE user_email = ?",
+            (user_email,),
+        )
+        row = await cursor.fetchone()
+    if not row:
+        return None
+    try:
+        meta = json.loads(row["meta"]) if row["meta"] else {}
+    except (TypeError, ValueError):
+        meta = {}
+    return {
+        "mode": row["mode"] or "auto",
+        "fallback_to_server": bool(row["fallback_to_server"]),
+        "config_encrypted": row["config_encrypted"] or "",
+        "meta": meta if isinstance(meta, dict) else {},
+        "updated_at": row["updated_at"],
+    }
+
+
+async def save_user_egress(
+    user_email: str,
+    *,
+    mode: str,
+    fallback_to_server: bool,
+    config_encrypted: str,
+    meta: Dict[str, Any],
+) -> None:
+    """Upsert a user's encrypted BYO egress record."""
+    import time
+    now = time.time()
+    async with get_async_db() as db:
+        await db.execute("""
+            INSERT INTO user_egress (user_email, mode, fallback_to_server, config_encrypted, meta, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_email) DO UPDATE SET
+                mode = excluded.mode,
+                fallback_to_server = excluded.fallback_to_server,
+                config_encrypted = excluded.config_encrypted,
+                meta = excluded.meta,
+                updated_at = excluded.updated_at
+        """, (
+            user_email,
+            mode,
+            1 if fallback_to_server else 0,
+            config_encrypted,
+            json.dumps(meta),
+            now,
+        ))
+        await db.commit()
+
+
+async def delete_user_egress(user_email: str) -> None:
+    """Remove a user's stored BYO egress record."""
+    async with get_async_db() as db:
+        await db.execute("DELETE FROM user_egress WHERE user_email = ?", (user_email,))
         await db.commit()
 
 

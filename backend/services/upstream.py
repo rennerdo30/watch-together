@@ -169,6 +169,26 @@ def request_kwargs(pinned: PinnedUpstream, headers: dict) -> dict:
     }
 
 
+def _uses_http_proxy(client: httpx.AsyncClient) -> bool:
+    """True when `client` routes through an HTTP/HTTPS proxy.
+
+    httpcore's AsyncHTTPProxy sends CONNECT to the request URL's host and uses
+    that host verbatim as the TLS server_hostname (ignoring `sni_hostname`),
+    so sending a raw IP literal fails TLS certificate verification. We still
+    run `pin_url` on every hop to enforce SSRF protection before issuing the
+    request against the validated hostname URL.
+    """
+    if getattr(client, "_wt_http_proxy", False):
+        return True
+    mounts = getattr(client, "_mounts", None)
+    if isinstance(mounts, dict):
+        for transport in mounts.values():
+            pool = getattr(transport, "_pool", None)
+            if pool is not None and type(pool).__name__ == "AsyncHTTPProxy":
+                return True
+    return False
+
+
 async def open_upstream_stream(
     client: httpx.AsyncClient,
     url: str,
@@ -183,10 +203,16 @@ async def open_upstream_stream(
     """
     headers = headers or {}
     current = url
+    http_proxy = _uses_http_proxy(client)
 
     for _hop in range(max_redirects + 1):
         pinned = await asyncio.to_thread(pin_url, current)
-        request = client.build_request("GET", **request_kwargs(pinned, headers))
+        if http_proxy:
+            outgoing = dict(headers)
+            outgoing["Host"] = pinned.hostname
+            request = client.build_request("GET", url=pinned.url, headers=outgoing)
+        else:
+            request = client.build_request("GET", **request_kwargs(pinned, headers))
         response = await client.send(request, stream=True, follow_redirects=False)
 
         location = response.headers.get("location")

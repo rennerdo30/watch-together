@@ -41,6 +41,7 @@ def isolated_data_dir():
     # Modules bind these names at import time, so every binding site has
     # to be redirected, not just the definition in core.config.
     config.CACHE_DIR = cache_dir
+    config.USER_EGRESS_KEY_FILE = os.path.join(tmp_dir, ".egress.key")
 
     import services.cache as cache_module
     cache_module.CACHE_DIR = cache_dir
@@ -204,3 +205,32 @@ def offline_ytdlp_updater():
     reset_offline()
     yield
     reset_offline()
+
+
+@pytest.fixture(autouse=True)
+def isolated_egress_and_geoip():
+    """Keep YouTube exit pool and GeoIP lookups offline and isolated per test."""
+    import asyncio
+    import httpx
+    from services.egress import egress, reset_encryption_cache
+    from services.geoip import geoip
+    from services import stream_owner
+
+    def reset():
+        egress.configure([], require_exit=False)
+        geoip.configure(
+            url_template="http://geoip.test/{ip}",
+            transport=httpx.MockTransport(lambda request: httpx.Response(404)),
+        )
+        stream_owner.forget_all()
+        reset_encryption_cache()
+
+    reset()
+    yield
+    try:
+        loop = asyncio.new_event_loop()
+        loop.run_until_complete(egress.aclose_all())
+        loop.close()
+    except Exception:
+        pass
+    reset()

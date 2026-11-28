@@ -328,6 +328,8 @@ type ServerMessage =
 | `/api/cookies` | DELETE | Drop the user's cookies from memory now |
 | `/api/extension/sync` | POST | Extension delivers cookies (bearer token) |
 | `/api/extension/download/{browser}` | GET | Packaged extension build (chrome, firefox) |
+| `/api/user/egress` | GET / PUT / DELETE | Inspect, update, or clear personal YouTube proxy / WireGuard config (secrets encrypted, never returned) |
+| `/api/user/egress/test` | POST | Test connectivity through the user's configured personal proxy or WireGuard tunnel |
 
 ### WebSocket
 
@@ -374,4 +376,6 @@ type ServerMessage =
 - [x] Mono audio downmix
 - [x] Drag-and-drop queue
 - [x] Room persistence
+- [x] Geo-aware YouTube VPN / authenticated proxy exit pool with automatic geo-block fallback
+- [x] Per-user Bring-Your-Own proxy & WireGuard configuration (encrypted at rest, SSRF-validated, isolated userspace tunnels)
 

@@ -28,12 +28,18 @@ from services import user_cookies
 logger = logging.getLogger(__name__)
 
 RESOLVED_BY_KEY = "resolved_by"
+RESOLVED_EXIT_KEY = "resolved_exit"
+RESOLVED_EXIT_COUNTRY_KEY = "resolved_exit_country"
 
 # (host, stream identity) -> resolving identity (None: resolved anonymously).
 # The host is part of the key: the stream identity ignores it on purpose
 # (the same rendition from another edge is the same bytes), but cookies
 # must only ever go to the host the resolve actually produced.
 _owners: "OrderedDict[tuple, Optional[str]]" = OrderedDict()
+# (host, stream identity) -> egress exit id used when resolving the stream.
+# YouTube signs googlevideo URLs to the resolving exit's IP, so every probe,
+# segment fetch, warm and loudness read has to ride the same exit.
+_exits: "OrderedDict[tuple, Optional[str]]" = OrderedDict()
 
 
 def _key(url: str) -> tuple:
@@ -61,22 +67,39 @@ def stream_urls(video_data: dict) -> Iterable[str]:
 
 
 def remember(video_data: Optional[dict]) -> None:
-    """Record who resolved this video's URLs, from its `resolved_by` field."""
-    if not isinstance(video_data, dict) or RESOLVED_BY_KEY not in video_data:
+    """Record who resolved this video's URLs and which exit produced them."""
+    if not isinstance(video_data, dict):
+        return
+    has_owner = RESOLVED_BY_KEY in video_data
+    has_exit = RESOLVED_EXIT_KEY in video_data
+    if not has_owner and not has_exit:
         return
     owner = video_data.get(RESOLVED_BY_KEY)
     owner = owner if isinstance(owner, str) and owner else None
+    exit_id = video_data.get(RESOLVED_EXIT_KEY)
+    exit_id = exit_id if isinstance(exit_id, str) and exit_id else None
     for url in stream_urls(video_data):
         key = _key(url)
-        _owners.pop(key, None)
-        _owners[key] = owner
+        if has_owner:
+            _owners.pop(key, None)
+            _owners[key] = owner
+        if has_exit:
+            _exits.pop(key, None)
+            _exits[key] = exit_id
     while len(_owners) > STREAM_OWNER_MAX_ENTRIES:
         _owners.popitem(last=False)
+    while len(_exits) > STREAM_OWNER_MAX_ENTRIES:
+        _exits.popitem(last=False)
 
 
 def owner_of(url: str) -> Optional[str]:
     """The identity whose cookies fetched this stream, if it is known at all."""
     return _owners.get(_key(url))
+
+
+def exit_of(url: str) -> Optional[str]:
+    """The egress exit id whose IP signed this stream, if known."""
+    return _exits.get(_key(url))
 
 
 def is_known(url: str) -> bool:
@@ -118,17 +141,26 @@ def sanitize_client_video(video_data: dict, cached: Optional[dict]) -> None:
     with the resolver's cookies.
     """
     video_data.pop(RESOLVED_BY_KEY, None)
+    video_data.pop(RESOLVED_EXIT_KEY, None)
+    video_data.pop(RESOLVED_EXIT_COUNTRY_KEY, None)
     # Watch progress is the server's record of the room's own playback, never
     # something the message body gets to assert.
     video_data.pop("progress", None)
-    if not cached or RESOLVED_BY_KEY not in cached:
+    if not cached or (RESOLVED_BY_KEY not in cached and RESOLVED_EXIT_KEY not in cached):
         return
     if identities(video_data) <= identities(cached):
-        video_data[RESOLVED_BY_KEY] = cached.get(RESOLVED_BY_KEY)
+        if RESOLVED_BY_KEY in cached:
+            video_data[RESOLVED_BY_KEY] = cached.get(RESOLVED_BY_KEY)
+        if RESOLVED_EXIT_KEY in cached:
+            video_data[RESOLVED_EXIT_KEY] = cached.get(RESOLVED_EXIT_KEY)
+        if RESOLVED_EXIT_COUNTRY_KEY in cached:
+            video_data[RESOLVED_EXIT_COUNTRY_KEY] = cached.get(RESOLVED_EXIT_COUNTRY_KEY)
     else:
         logger.warning("Client copy of %s carries stream URLs the resolve did not produce; "
-                       "it will be fetched without the resolver's cookies", video_data.get("original_url"))
+                       "it will be fetched without the resolver's cookies or bound exit",
+                       video_data.get("original_url"))
 
 
 def forget_all() -> None:
     _owners.clear()
+    _exits.clear()

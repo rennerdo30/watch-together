@@ -214,6 +214,41 @@ is configured — that is the state the room reports to members. `running:
 false` with `available: true` means the container is not up: add
 `--profile browser` to the compose command.
 
+## YouTube VPN / Proxy exit pool
+
+YouTube requests (video resolution, playlist previews, DASH manifest probes,
+proxied segments, prewarming, loudness measurement, and watch-history pings)
+route through regional VPN / proxy exits instead of the hosting server's
+direct IP — even when the submitting viewer is in the same country as the
+host. When YouTube geo-blocks a video, the backend automatically fails over to
+the other configured exits (jumping straight to a matching country when YouTube
+reports `availableCountries`).
+
+### Built-in DE & JP WireGuard exits (`--profile vpn`)
+
+The `wg-exit-de` and `wg-exit-jp` sidecars run userspace `wireproxy` as a
+non-root user with no `CAP_NET_ADMIN` or `/dev/net/tun` required. Upload your
+WireGuard configs to `/opt/watch-together/wireguard/` with mode `600` (they are
+gitignored and excluded from `sync.sh` so secrets never enter the repository):
+
+```bash
+ssh <host> "mkdir -p /opt/watch-together/wireguard && chmod 700 /opt/watch-together/wireguard"
+scp wireguard/de.conf wireguard/jp.conf <host>:/opt/watch-together/wireguard/
+ssh <host> "chmod 600 /opt/watch-together/wireguard/*.conf"
+
+./deploy/make-env.sh \
+  --set=YOUTUBE_VPN_ENABLED=true \
+  --set=WG_EXIT_PROXY_USER=wt-exit \
+  --set=WG_EXIT_PROXY_PASS="$(openssl rand -hex 24)" \
+  --set=USER_EGRESS_SECRET="$(openssl rand -hex 32)"
+./deploy/deploy.sh
+```
+
+`deploy.sh` automatically activates `--profile vpn` whenever
+`YOUTUBE_VPN_ENABLED=true` is set in `.env`. To mix WireGuard exits with
+authenticated HTTP/SOCKS5 proxies, set `YOUTUBE_EXITS` (or `YOUTUBE_EXITS_FILE`)
+as documented in `deploy/env.example`.
+
 ## Notes
 
 - **Single worker only.** Room state, caches and the rate limiter live in

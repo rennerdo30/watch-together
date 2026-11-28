@@ -253,6 +253,85 @@ export async function updateUserSettings(changes: Partial<UserSettings>): Promis
     return (await res.json()).settings;
 }
 
+export type UserEgressMode = 'auto' | 'proxy' | 'wireguard';
+
+export interface ServerExitSummary {
+    id: string;
+    label: string;
+    country: string | null;
+    kind: 'proxy' | 'wireguard';
+}
+
+export interface UserEgressStatus {
+    mode: UserEgressMode;
+    fallback_to_server: boolean;
+    configured: boolean;
+    has_proxy: boolean;
+    has_wireguard: boolean;
+    proxy_display: string | null;
+    wireguard_endpoint: string | null;
+    wireguard_address: string | null;
+    wireguard_public_key_prefix: string | null;
+    tunnel_status: 'idle' | 'running' | 'error';
+    updated_at: number | null;
+    server_exits: ServerExitSummary[];
+}
+
+export interface UserEgressUpdate {
+    mode?: UserEgressMode;
+    fallback_to_server?: boolean;
+    proxy_url?: string;
+    wireguard_config?: string;
+}
+
+export interface UserEgressTestResult {
+    ok: boolean;
+    status_code: number | null;
+    latency_ms: number;
+    detail: string;
+}
+
+export async function getUserEgress(): Promise<UserEgressStatus> {
+    const res = await fetch(`${API_BASE_URL}/api/user/egress${getUserParam()}`, { cache: 'no-store' });
+    if (!res.ok) throw new Error('Failed to load YouTube routing settings');
+    return (await res.json()).egress;
+}
+
+export async function updateUserEgress(changes: UserEgressUpdate): Promise<UserEgressStatus> {
+    const res = await fetch(`${API_BASE_URL}/api/user/egress${getUserParam()}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(changes),
+    });
+    if (!res.ok) {
+        const errorData = await res.json().catch(() => ({ detail: 'Unknown error' }));
+        throw new Error(errorData.detail || 'Failed to save YouTube routing settings');
+    }
+    return (await res.json()).egress;
+}
+
+export async function clearUserEgress(): Promise<UserEgressStatus> {
+    const res = await fetch(`${API_BASE_URL}/api/user/egress${getUserParam()}`, {
+        method: 'DELETE',
+    });
+    if (!res.ok) {
+        const errorData = await res.json().catch(() => ({ detail: 'Unknown error' }));
+        throw new Error(errorData.detail || 'Failed to clear personal proxy/VPN config');
+    }
+    return (await res.json()).egress;
+}
+
+export async function testUserEgress(): Promise<UserEgressTestResult> {
+    const res = await fetch(`${API_BASE_URL}/api/user/egress/test${getUserParam()}`, {
+        method: 'POST',
+    });
+    if (!res.ok) {
+        const errorData = await res.json().catch(() => ({ detail: 'Unknown error' }));
+        throw new Error(errorData.detail || 'Connection test failed');
+    }
+    return res.json();
+}
+
 export async function fetchRooms(): Promise<RoomSummary[]> {
     const res = await fetch(`${API_BASE_URL}/api/rooms`, { cache: 'no-store' });
     if (!res.ok) {
