@@ -151,6 +151,8 @@ export function PlayerControls({
     // Where on the seek bar the pointer is, as a fraction, or null when away.
     const [hoverFraction, setHoverFraction] = useState<number | null>(null);
     const progressRef = useRef<HTMLDivElement>(null);
+    const scrubPointer = useRef<number | null>(null);
+    const [scrubTime, setScrubTime] = useState<number | null>(null);
 
     const hoverRestTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const clearHoverRest = () => {
@@ -191,10 +193,13 @@ export function PlayerControls({
     };
 
     const handleSeekChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-        onSeek(parseFloat(e.target.value));
+        const time = e.currentTarget.valueAsNumber;
+        if (scrubPointer.current !== null) setScrubTime(time);
+        else onSeek(time);
     };
 
-    const displayCurrentTime = seekableForDVR ? currentTime - seekableForDVR.start : currentTime;
+    const sliderTime = scrubTime ?? currentTime;
+    const displayCurrentTime = seekableForDVR ? sliderTime - seekableForDVR.start : sliderTime;
     const progress = displayDuration > 0 ? (displayCurrentTime / displayDuration) * 100 : 0;
     const currentChapter = chapterAt(chapters, currentTime);
     const highlight = sponsorHighlight(sponsorSegments);
@@ -326,8 +331,24 @@ export function PlayerControls({
                             min={seekableForDVR ? seekableForDVR.start : 0}
                             max={seekableForDVR ? seekableForDVR.end : duration || 100}
                             step="0.1"
-                            value={currentTime}
+                            value={sliderTime}
                             onChange={handleSeekChange}
+                            onPointerDown={(event) => {
+                                if (!event.isPrimary || event.button !== 0) return;
+                                scrubPointer.current = event.pointerId;
+                                event.currentTarget.setPointerCapture(event.pointerId);
+                            }}
+                            onPointerUp={(event) => {
+                                if (scrubPointer.current !== event.pointerId) return;
+                                scrubPointer.current = null;
+                                setScrubTime(null);
+                                if (scrubTime !== null) onSeek(scrubTime);
+                            }}
+                            onLostPointerCapture={(event) => {
+                                if (scrubPointer.current !== event.pointerId) return;
+                                scrubPointer.current = null;
+                                setScrubTime(null);
+                            }}
                             aria-label="Seek"
                             className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                         />

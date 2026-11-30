@@ -123,14 +123,13 @@ Real-time sync uses WebSockets with intelligent drift correction.
 │                                                                  │
 │  Client drift correction:                                        │
 │  ┌─────────────────────────────────────────────────────────────┐│
-│  │ drift = client_time - server_time                           ││
+│  │ drift = compensated room position - local position           ││
 │  │                                                              ││
-│  │ if |drift| > 3.0s:                                          ││
-│  │   → Hard seek to server_time                                ││
-│  │ elif |drift| > 0.5s:                                        ││
-│  │   → Adjust playbackRate (0.95x or 1.05x)                    ││
-│  │ else:                                                        ││
-│  │   → Normal playback (1.0x)                                  ││
+│  │ While playing with future data and no seek settling:         ││
+│  │   > 3.0s behind → 1.10x                                     ││
+│  │   > 0.5s behind → 1.05x                                     ││
+│  │   > 0.5s ahead  → 0.95x                                     ││
+│  │ Otherwise, play at 1.0x.                                     ││
 │  └─────────────────────────────────────────────────────────────┘│
 │                                                                  │
 │  Client → Server (on user action):                              │
@@ -140,6 +139,10 @@ Real-time sync uses WebSockets with intelligent drift correction.
 │  }                                                               │
 └─────────────────────────────────────────────────────────────────┘
 ```
+
+Room seeks move the playhead immediately. The controls send a room seek when
+the viewer commits it. Engine recovery and source reloads can move the local
+playhead without sending a room seek.
 
 ### 3. DASH A/V Synchronization
 

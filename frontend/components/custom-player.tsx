@@ -23,7 +23,7 @@ import { forgetBandwidth, readRememberedEstimate } from '@/lib/bandwidth-memory'
 import {
     PLAYER_STATS_REFRESH_MS, QUALITY_REPORT_INTERVAL_MS,
     SHARE_LIVE_EDGE_CHECK_MS, SHARE_LIVE_EDGE_MAX_SECONDS, SHAKA_PREFERRED_VIDEO_CODECS,
-    LOAD_START_SEEK_TTL_MS, PROGRAMMATIC_SEEK_TTL_MS, PROGRAMMATIC_PLAY_WINDOW_MS,
+    PROGRAMMATIC_PLAY_WINDOW_MS,
 } from '@/lib/constants';
 import { useFrameGeneration, useFramegenPreference, useFramegenCapability } from './player/hooks/useFrameGeneration';
 import { useVideoEnhancement } from './player/hooks/useVideoEnhancement';
@@ -40,7 +40,7 @@ interface CustomPlayerProps {
     onPlay?: () => void;
     onPlaying?: () => void;
     onPause?: () => void;
-    onSeeked?: (time: number) => void;
+    onSeek?: (time: number) => void;
     onEnd?: () => void;
     /** The CDN rejected the stream URL (403/410) — it needs re-resolving. */
     onSourceExpired?: () => Promise<void>;
@@ -202,7 +202,7 @@ export function CustomPlayer({
     onPlay,
     onPlaying,
     onPause,
-    onSeeked,
+    onSeek,
     onEnd,
     onSourceExpired,
     playerRef,
@@ -234,20 +234,6 @@ export function CustomPlayer({
         setMediaElement(element);
     }, []);
     const containerRef = useRef<HTMLDivElement>(null);
-    // Seeks commanded through the player API (sync corrections, server
-    // broadcasts) rather than by this viewer. `seeked` fires only when the
-    // seek completes — after buffering, which can be seconds — so a fixed
-    // suppression window cannot tell the two apart: it swallowed user seeks
-    // that completed near an incoming message and echoed server seeks that
-    // completed after the window. Matching the landing position against the
-    // commanded targets can.
-    const pendingProgrammaticSeeksRef = useRef<{ time: number; at: number; ttlMs: number }[]>([]);
-    // The engines' own moves: where a load (or a reload after a refused URL)
-    // starts. Its `seeked` reported as the viewer's seek moved the whole room
-    // to that position — on every refresh, a position already seconds stale.
-    const expectLoadStartSeek = useCallback((time: number) => {
-        pendingProgrammaticSeeksRef.current.push({ time, at: Date.now(), ttlMs: LOAD_START_SEEK_TTL_MS });
-    }, []);
     const pendingProgrammaticPauseRef = useRef(false);
     // When the room last told this player to play (playerRef.play). The
     // `play` event that follows is the room's, not the viewer's, and must not
@@ -314,8 +300,7 @@ export function CustomPlayer({
         setSeekableRange({ start: 0, end: 0 });
     }
     useEffect(() => {
-        // Commanded seeks and pauses belong to the video they were aimed at.
-        pendingProgrammaticSeeksRef.current = [];
+        // Commanded play and pause belong to the video they were aimed at.
         pendingProgrammaticPauseRef.current = false;
         pendingProgrammaticPlayAtRef.current = 0;
     }, [sourceKey]);
@@ -355,7 +340,6 @@ export function CustomPlayer({
         enabled: !isMseMode && !isShareMode,
         autoPlay,
         initialTime,
-        onPositionSet: expectLoadStartSeek,
         isLive,
         onManifestParsed: (levels: HlsQualityLevel[]) => {
             setHlsQualities(levels);
@@ -379,7 +363,6 @@ export function CustomPlayer({
         qualityMode,
         autoPlay,
         initialTime,
-        onPositionSet: expectLoadStartSeek,
         onError: setError,
         onSourceExpired,
         onPlaybackStart: setPlaybackGate,
@@ -526,22 +509,6 @@ export function CustomPlayer({
             }
             if (!video.ended && video.readyState >= 2) onPause?.();
         };
-        const handleVideoSeeked = () => {
-            const landed = video.currentTime;
-            const pending = pendingProgrammaticSeeksRef.current;
-            const now = Date.now();
-            // A superseded correction never fires its own `seeked`; expire it
-            // so it cannot swallow a genuine user seek near the same spot.
-            pendingProgrammaticSeeksRef.current = pending.filter(
-                (entry) => now - entry.at < entry.ttlMs);
-            const index = pendingProgrammaticSeeksRef.current.findIndex(
-                (entry) => Math.abs(entry.time - landed) < 1.0);
-            if (index !== -1) {
-                pendingProgrammaticSeeksRef.current.splice(index, 1);
-                return;
-            }
-            onSeeked?.(landed);
-        };
         const handleVideoEnded = () => {
             setIsPlaying(false);
             onEnd?.();
@@ -563,7 +530,6 @@ export function CustomPlayer({
         video.addEventListener('playing', handlePlaying);
         video.addEventListener('play', handleVideoPlay);
         video.addEventListener('pause', handleVideoPause);
-        video.addEventListener('seeked', handleVideoSeeked);
         video.addEventListener('ended', handleVideoEnded);
         video.addEventListener('timeupdate', handleVideoTimeUpdate);
 
@@ -571,11 +537,10 @@ export function CustomPlayer({
             video.removeEventListener('playing', handlePlaying);
             video.removeEventListener('play', handleVideoPlay);
             video.removeEventListener('pause', handleVideoPause);
-            video.removeEventListener('seeked', handleVideoSeeked);
             video.removeEventListener('ended', handleVideoEnded);
             video.removeEventListener('timeupdate', handleVideoTimeUpdate);
         };
-    }, [isLive, onPlay, onPlaying, onPause, onSeeked, onEnd, onTimeUpdate]);
+    }, [isLive, onPlay, onPlaying, onPause, onEnd, onTimeUpdate]);
 
     // === STARTUP MILESTONES ===
     // The first frame is the element's `loadeddata` for a source: a picture
@@ -641,12 +606,12 @@ export function CustomPlayer({
                     video.pause();
                 },
                 currentTime: (time?: number) => {
-                    if (time !== undefined && videoRef.current) {
-                        pendingProgrammaticSeeksRef.current.push(
-                            { time, at: Date.now(), ttlMs: PROGRAMMATIC_SEEK_TTL_MS });
-                        videoRef.current.currentTime = time;
+                    const video = videoRef.current;
+                    if (time !== undefined && video) {
+                        video.currentTime = time;
+                        setCurrentTime(video.currentTime);
                     }
-                    return videoRef.current?.currentTime || 0;
+                    return video?.currentTime || 0;
                 },
                 getDuration: () => videoRef.current?.duration || 0,
                 getVideoElement: () => videoRef.current,
@@ -834,10 +799,18 @@ export function CustomPlayer({
     }, [showStats]);
 
     const handleSeek = useCallback((time: number) => {
-        if (videoRef.current) {
-            videoRef.current.currentTime = time;
-        }
-    }, []);
+        const video = videoRef.current;
+        if (!video || video.readyState === HTMLMediaElement.HAVE_NOTHING) return;
+        const target = Number.isFinite(video.duration) ? Math.min(time, video.duration) : time;
+        // The range input can emit a final change after pointer release.
+        // The first commit already moved the media clock to that target.
+        if (Math.abs(target - video.currentTime) < 0.001) return;
+        video.currentTime = target;
+        setCurrentTime(video.currentTime);
+        // A native seeked event can also come from gap recovery, a
+        // stream reload, or another member's seek. Only controls publish.
+        onSeek?.(target);
+    }, [onSeek]);
 
     const handleQualityChange = useCallback((index: number) => {
         if (isMseMode) {

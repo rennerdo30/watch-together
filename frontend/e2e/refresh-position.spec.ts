@@ -27,6 +27,7 @@ function seeksSent(page: Page): { timestamp: number }[] {
 
 test('reloading the page starts where the room is without seeking it', async ({ page }) => {
   await stubAdaptiveStream(page, VIDEO);
+  const roomSeeks = seeksSent(page);
   const roomId = `e2e-refresh-${Date.now().toString(36)}`;
   await page.goto(`/room/${roomId}?user=refresher@example.com`);
   await expect(page.getByLabel('Connected to the room')).toBeVisible();
@@ -36,14 +37,15 @@ test('reloading the page starts where the room is without seeking it', async ({ 
   await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState)).toBeGreaterThanOrEqual(2);
 
   // The room paused part way in: a position the reload has to start at.
-  await video.evaluate(async (v: HTMLVideoElement) => {
-    v.pause();
-    v.currentTime = Math.min(4, v.duration / 2);
-    await new Promise(resolve => v.addEventListener('seeked', resolve, { once: true }));
-  });
+  await page.getByTestId('control-bar').hover();
+  await page.getByRole('button', { name: 'Pause', exact: true }).click();
+  await expect(page.getByText('Paused', { exact: true })).toBeVisible();
+  await page.getByRole('slider', { name: 'Seek', exact: true }).click();
+  await expect.poll(() => roomSeeks.at(-1)?.timestamp).toBeGreaterThan(2);
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime))
+    .toBeCloseTo(roomSeeks.at(-1)!.timestamp);
   const roomPosition = await video.evaluate((v: HTMLVideoElement) => v.currentTime);
   expect(roomPosition).toBeGreaterThan(1);
-  await page.waitForTimeout(500); // Let the room take the seek.
 
   const sent = seeksSent(page);
   await page.reload();

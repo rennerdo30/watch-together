@@ -135,8 +135,8 @@ docker compose up -d --build
 ### Synchronization Strategy
 1. Server sends heartbeat every 5 seconds with authoritative timestamp
 2. Clients measure network latency via ping/pong
-3. Drift <3s: playbackRate adjustment (1.05x/0.95x)
-4. Drift >3s: hard seek to correct position
+3. Once the player has future data, heartbeats correct on-demand playback drift with a rate between 0.95x and 1.10x.
+4. Intentional room seeks move the playhead immediately. Local media recovery never publishes a room seek.
 
 ### Video Resolution Flow
 1. Client requests `/api/resolve?url=...&room=<id>`

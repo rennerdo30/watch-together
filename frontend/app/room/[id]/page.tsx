@@ -252,11 +252,8 @@ export default function RoomPage() {
 
     // Latency tracking for sync compensation
     const latencyRef = useRef<number>(0); // Average latency in ms
-    // When this viewer last moved the playhead themselves. A heartbeat with
-    // the pre-seek timestamp can already be in flight when the seek message
-    // reaches the server — Germany to Japan is a quarter second each way —
-    // and correcting against it yanks the viewer straight back to where they
-    // seeked away from.
+    // Hold the normal rate while a committed seek reaches the server.
+    // A heartbeat sent before the seek still carries the old position.
     const lastLocalSeekAtRef = useRef(0);
     // The name this viewer just asked for, so the settings broadcast that
     // confirms it can be acknowledged with a toast. Without one, Save gave no
@@ -876,37 +873,23 @@ export default function RoomPage() {
                     const liveVideo = playerRef.current?.getVideoElement?.();
                     if (liveVideo && !isLiveCatchUpRate(liveVideo.playbackRate)) liveVideo.playbackRate = 1.0;
                 } else if (playerRef.current && payload.is_playing && typeof payload.timestamp === 'number') {
-                    // Gradual sync - adjust playback rate instead of jumping for small drifts
-                    const currentTime = playerRef.current.currentTime();
-                    // Compensate for latency (one-way delay)
                     const compensatedTimestamp = payload.timestamp + (latencyRef.current / 1000);
-                    const drift = compensatedTimestamp - currentTime;
-
                     const video = playerRef.current.getVideoElement?.();
-                    // A heartbeat carrying the pre-seek timestamp can still
-                    // be in flight when the seek reaches the server, and a
-                    // seek still buffering reports its new position before
-                    // the server has confirmed it. Correcting against either
-                    // snaps the viewer back to where they seeked away from.
-                    const settling = Boolean(video?.seeking) ||
-                        Date.now() - lastLocalSeekAtRef.current < 3000;
-                    if (video && settling) {
-                        video.playbackRate = 1.0;
-                    } else if (video) {
-                        if (Math.abs(drift) > 3) {
-                            // Large drift - hard seek
-                            playerRef.current.currentTime(compensatedTimestamp);
-                            video.playbackRate = 1.0;
-                        } else if (drift > 0.5) {
-                            // We're behind - speed up slightly
-                            video.playbackRate = 1.05;
-                        } else if (drift < -0.5) {
-                            // We're ahead - slow down slightly
-                            video.playbackRate = 0.95;
-                        } else {
-                            // We're synced - normal speed
-                            video.playbackRate = 1.0;
+                    if (video) {
+                        let rate = 1;
+                        // Seeking during a stall can abandon the segment the
+                        // viewer is waiting for. Keep their position and let
+                        // decoded playback catch up once the buffer recovers.
+                        const canCorrect = !video.seeking && !video.paused &&
+                            video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA &&
+                            Date.now() - lastLocalSeekAtRef.current >= 3000;
+                        if (canCorrect) {
+                            const drift = compensatedTimestamp - video.currentTime;
+                            if (drift > 3) rate = 1.1;
+                            else if (drift > 0.5) rate = 1.05;
+                            else if (drift < -0.5) rate = 0.95;
                         }
+                        video.playbackRate = rate;
                     }
 
                     // Update sync state display
@@ -1043,17 +1026,18 @@ export default function RoomPage() {
         setVideoData(fresh);
     }, [roomId]);
 
-    // Chapters (YouTube: sections) of the current video. Jumping to one is a
-    // room-wide seek, like dragging the seek bar: the player is moved here
-    // and the room told, since a programmatic move is otherwise treated as
-    // sync correction and never published.
     const chapters = videoData?.chapters ?? [];
     const hasChapters = chapters.length > 0;
-    const seekRoom = (time: number) => {
-        playerRef.current?.currentTime(time);
+    const publishRoomSeek = (time: number) => {
         lastLocalSeekAtRef.current = Date.now();
+        const video = playerRef.current?.getVideoElement?.();
+        if (video) video.playbackRate = 1;
         sendMsg('seek', { timestamp: time });
         setSyncState(prev => ({ ...prev, timestamp: time, lastSync: new Date().toLocaleTimeString() }));
+    };
+    const seekRoom = (time: number) => {
+        playerRef.current?.currentTime(time);
+        publishRoomSeek(time);
     };
     if (sidebarTab === 'chapters' && !hasChapters) setSidebarTab('queue');
     // A live stream's chat is part of watching it, so it comes to the front
@@ -1532,20 +1516,7 @@ export default function RoomPage() {
                                         sendMsg('pause', { timestamp: t });
                                         setSyncState(prev => ({ ...prev, isPlaying: false, timestamp: t, lastSync: new Date().toLocaleTimeString() }));
                                     }}
-                                    onSeeked={(time: number) => {
-                                        // Scrubbing a DVR window is a local affair: the
-                                        // position does not translate to other players.
-                                        if (videoData.is_live) return;
-                                        // Never gated on the message counter: `seeked`
-                                        // completes only after buffering, so it can land
-                                        // beside an unrelated heartbeat or queue update —
-                                        // and a swallowed seek leaves the server on the
-                                        // old timestamp, whose next heartbeat yanks the
-                                        // viewer back to where they seeked away from.
-                                        lastLocalSeekAtRef.current = Date.now();
-                                        sendMsg('seek', { timestamp: time });
-                                        setSyncState(prev => ({ ...prev, timestamp: time, lastSync: new Date().toLocaleTimeString() }));
-                                    }}
+                                    onSeek={videoData.is_live ? undefined : publishRoomSeek}
                                     // Named, so the server can tell this member's
                                     // report of the end from a stale one after
                                     // the room has already moved on.
