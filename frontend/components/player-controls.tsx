@@ -21,6 +21,7 @@ import { storyboardFrame, type Storyboard } from '@/lib/storyboard';
 import { HOVER_PREWARM_DELAY_MS } from '@/lib/constants';
 import type { ShakaAudioTrack } from './player/hooks';
 import { PlayerSettingsMenu } from './player-settings-menu';
+import { PlayerBufferTimeline, type PlayerBufferSource } from './player-buffer-timeline';
 
 
 /** Every button in the control bar: one size, one hover, icons at 20 px. */
@@ -34,6 +35,7 @@ interface PlayerControlsProps {
     volume: number;
     currentTime: number;
     duration?: number;
+    bufferSource: PlayerBufferSource;
     liveLatency?: number;
     showSettings: boolean;
     showStats: boolean;
@@ -100,6 +102,7 @@ export function PlayerControls({
     volume,
     currentTime,
     duration,
+    bufferSource,
     liveLatency,
     showSettings,
     showStats,
@@ -225,7 +228,7 @@ export function PlayerControls({
                 {!isLive && (
                     <div
                         ref={progressRef}
-                        className="group/progress relative h-4 w-full mb-2 cursor-pointer"
+                        className="group/progress relative h-5 w-full mb-5 cursor-pointer"
                         onPointerMove={(e) => updateHover(e.clientX)}
                         onPointerLeave={leaveHover}
                     >
@@ -268,7 +271,7 @@ export function PlayerControls({
                             );
                         })()}
                         {/* Track Background */}
-                        <div className="absolute left-0 right-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-white/20 overflow-hidden transition-[height] duration-150 group-hover/progress:h-1.5">
+                        <div className="absolute left-0 right-0 top-1.5 h-1 -translate-y-1/2 rounded-full bg-white/20 overflow-hidden transition-[height] duration-150 group-hover/progress:h-1.5">
                             {/* Progress Fill */}
                             <div
                                 className="h-full bg-[color:var(--accent-primary)] rounded-full transition-all duration-100"
@@ -322,9 +325,18 @@ export function PlayerControls({
                         </div>
                         {/* Scrubber Handle */}
                         <div
-                            className="absolute top-1/2 -translate-y-1/2 w-3 h-3 bg-white rounded-full shadow-lg opacity-0 group-hover/progress:opacity-100 transition-opacity pointer-events-none"
+                            className="absolute top-1.5 -translate-y-1/2 w-3 h-3 bg-white rounded-full shadow-lg opacity-0 group-hover/progress:opacity-100 transition-opacity pointer-events-none"
                             style={{ left: `calc(${progress}% - 6px)` }}
                         />
+                        {visible && displayDuration > 0 && (
+                            <PlayerBufferTimeline
+                                key={JSON.stringify([bufferSource.sourceKey, bufferSource.videoTrackId, bufferSource.audioTrackId])}
+                                {...bufferSource}
+                                currentTime={currentTime}
+                                timelineStart={seekableForDVR?.start ?? 0}
+                                duration={displayDuration}
+                            />
+                        )}
                         {/* Hidden Range Input */}
                         <input
                             type="range"
