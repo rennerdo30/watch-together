@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils';
 const GPU_NOTICE_MS = 8000;
 import { Loader2, Info, Activity, Play, VolumeX } from 'lucide-react';
 import { PlayerControls } from './player-controls';
+import { PlayerBufferStats } from './player-buffer-stats';
 import { QualityOption } from '@/lib/api';
 import {
     useAudioProcessing, useProgramLoudness, useHlsPlayer, useShakaPlayer, HlsQualityLevel, AUTO_QUALITY,
@@ -1029,6 +1030,13 @@ export function CustomPlayer({
                         <span className="ui-label">{isMseMode ? 'DASH' : 'HLS'}</span>
                     </div>
                     <div className="space-y-1.5">
+                        <PlayerBufferStats
+                            key={JSON.stringify([sourceKey, shakaPlayer.stats.videoTrackId, shakaPlayer.stats.audioTrackId])}
+                            media={mediaElement}
+                            manifestUrl={isMseMode ? manifestUrl : undefined}
+                            videoTrackId={shakaPlayer.stats.videoTrackId}
+                            audioTrackId={shakaPlayer.stats.audioTrackId}
+                        />
                         {isMseMode ? (
                             <>
                                 <div className="flex justify-between">

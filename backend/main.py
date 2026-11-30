@@ -37,6 +37,7 @@ from core.config import (
     METRICS_DEFAULT_SAMPLE_LIMIT, POT_PROVIDER_EXTRACTOR_ARGS,
     PREWARM_NEXT_VIDEO_SECONDS, STREAM_URL_MIN_LIFETIME_SECONDS,
     PREWARM_CODEC_PREFERENCE, PREWARM_DEFAULT_HEIGHT, PREWARM_RATE_LIMIT_PER_MINUTE,
+    BUFFER_STATUS_RATE_LIMIT_PER_MINUTE,
     QUEUE_URL_MAX_LENGTH, QUEUE_UNRESOLVABLE_SKIP_LIMIT, PREWARM_MAX_POSITION_SECONDS,
     STREAM_URL_SERVE_MIN_SECONDS, DEFAULT_USER_AGENT, INFLIGHT_JOIN_TIMEOUT_SECONDS,
     SHARE_TITLE_MAX_LENGTH, SHARE_QUALITY_MAX_LENGTH,
@@ -68,7 +69,7 @@ from services.upstream import (
 )
 from services.user_cookies import choose_cookie_source, cookie_file, get_cookie_header, is_shareable
 from services.manifest import build_manifest_for_formats, manifest_formats, probe_formats, ManifestError, proxied_url
-from services import prewarm
+from services import buffer_status, prewarm
 from services.metrics import (
     proxy_metrics, OUTCOME_OK, OUTCOME_UPSTREAM_ERROR,
     OUTCOME_CLIENT_ABORTED, OUTCOME_TRUNCATED,
@@ -1405,6 +1406,45 @@ def _room_entry(room_id: str, url: str) -> Optional[dict]:
         (entry for entry in candidates
          if isinstance(entry, dict) and entry.get("original_url") == url and not entry.get("pending")),
         None)
+
+
+@app.get("/api/buffer-status")
+async def playback_buffer_status(
+    request: Request,
+    response: Response,
+    room: str = Query(..., max_length=128),
+    url: str = Query(..., max_length=QUEUE_URL_MAX_LENGTH),
+    t: float = Query(..., ge=0, le=PREWARM_MAX_POSITION_SECONDS, allow_inf_nan=False),
+    video_track: str = Query(..., alias="video", max_length=128),
+    audio_track: str = Query(..., alias="audio", max_length=128),
+) -> dict:
+    """Read the cached coverage of the room's current DASH tracks."""
+    user = get_user_from_request(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="User identity required")
+    room_id = sanitize_room_id(room)
+    if not _is_connected_to_room(room_id, user):
+        raise HTTPException(status_code=403, detail="Room membership required")
+    check_rate_limit(user, scope="buffer-status", max_requests=BUFFER_STATUS_RATE_LIMIT_PER_MINUTE)
+    response.headers["Cache-Control"] = MANIFEST_CACHE_CONTROL
+
+    current = manager.room_states.get(room_id, {}).get("video_data")
+    if not current or current.get("original_url") != url:
+        return {"seconds": None, "at_least": False}
+    source = (await get_cached_format(url)) or current
+    if source.get("stream_type") != "dash":
+        return {"seconds": None, "at_least": False}
+
+    video_formats, audio_formats = manifest_formats(source)
+    tracks = []
+    for formats, track in ((video_formats, video_track), (audio_formats, audio_track)):
+        matches = [fmt["url"] for fmt in formats if str(fmt["id"]) == track and fmt["url"]]
+        if len(matches) != 1:
+            return {"seconds": None, "at_least": False}
+        tracks.append(matches[0])
+
+    seconds, at_least = await buffer_status.buffered_ahead(tracks, t, user)
+    return {"seconds": seconds, "at_least": at_least}
 
 
 @app.get("/api/segment-spans")

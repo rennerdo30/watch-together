@@ -115,22 +115,31 @@ class MemoryCache:
         """
         if end is None or start < 0 or end < start:
             return None
-        # Only entries of the same stream AND the same cookie identity are
-        # candidates, whatever span they hold (the origin may shorten a
-        # range at EOF, so the span is not part of the match).
-        stream = self._stream_of(get_segment_cache_key(url, 0, None, identity))
         async with self._lock:
-            for key in list(self._stream_keys.get(stream, ())):
-                data, ctype, crange, _ = self._cache[key]
-                match = _CONTENT_RANGE.fullmatch(crange or '')
-                if not match:
-                    continue
-                first, last = int(match[1]), int(match[2])
-                if len(data) != last - first + 1 or not first <= start <= end <= last:
-                    continue
+            found = self._covering_range(url, start, end, identity)
+            if found is not None:
+                key, first, total = found
+                data, ctype, _, _ = self._cache[key]
                 self._cache.move_to_end(key)
                 self._hits += 1
-                return data[start - first:end - first + 1], ctype, f'bytes {start}-{end}/{match[3]}'
+                return data[start - first:end - first + 1], ctype, f'bytes {start}-{end}/{total}'
+        return None
+
+    def contains_range(self, url: str, start: int, end: int, identity: Optional[str]) -> bool:
+        """Check coverage without copying media, touching LRU order, or counting a hit."""
+        return self._covering_range(url, start, end, identity) is not None
+
+    def _covering_range(self, url: str, start: int, end: int,
+                        identity: Optional[str]) -> tuple[str, int, str] | None:
+        # Only entries from the same stream and cookie identity are candidates.
+        stream = self._stream_of(get_segment_cache_key(url, 0, None, identity))
+        for key in self._stream_keys.get(stream, ()):
+            data, _, crange, _ = self._cache[key]
+            match = _CONTENT_RANGE.fullmatch(crange or '')
+            if match:
+                first, last = int(match[1]), int(match[2])
+                if len(data) == last - first + 1 and first <= start <= end <= last:
+                    return key, first, match[3]
         return None
 
     async def put(self, key: str, data: bytes, content_type: str, is_audio: bool = False,

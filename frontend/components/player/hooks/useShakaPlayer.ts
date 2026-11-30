@@ -90,6 +90,8 @@ export interface ShakaStats {
     ladderRungs: number;
     videoCodec: string;
     audioCodec: string;
+    videoTrackId: string | null;
+    audioTrackId: string | null;
 }
 
 /**
@@ -184,6 +186,8 @@ const EMPTY_STATS: ShakaStats = {
     ladderRungs: 0,
     videoCodec: '',
     audioCodec: '',
+    videoTrackId: null,
+    audioTrackId: null,
 };
 
 export const AUTO_QUALITY = -1;
@@ -205,6 +209,8 @@ interface ShakaVariantTrack {
     bandwidth?: number | null;
     videoCodec?: string | null;
     audioCodec?: string | null;
+    originalVideoId?: string | null;
+    originalAudioId?: string | null;
 }
 
 interface ShakaVideoTrack {
@@ -415,6 +421,8 @@ export function useShakaPlayer(options: UseShakaPlayerOptions): UseShakaPlayerRe
             ladderRungs: levels.length,
             videoCodec: active?.videoCodec ?? '',
             audioCodec: active?.audioCodec ?? '',
+            videoTrackId: active?.originalVideoId ?? null,
+            audioTrackId: active?.originalAudioId ?? null,
         }));
     }, []);
 

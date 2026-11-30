@@ -268,6 +268,7 @@ PREWARM_CONCURRENCY = 4
 # row) a member may request per minute. The player debounces them; this
 # bounds a misbehaving client.
 PREWARM_RATE_LIMIT_PER_MINUTE = 120
+BUFFER_STATUS_RATE_LIMIT_PER_MINUTE = 90
 # Longest URL a member may queue or ask to warm.
 QUEUE_URL_MAX_LENGTH = 2048
 # Latest position /api/prewarm accepts, in seconds (a day; longer is not a video).

@@ -553,6 +553,28 @@ export function dashManifestUrl(originalUrl: string, roomId: string): string {
         + `&room=${encodeURIComponent(roomId)}${userSuffix}`;
 }
 
+export interface PlaybackBufferStatus {
+    seconds: number | null;
+    at_least: boolean;
+}
+
+export async function getPlaybackBufferStatus(
+    manifestUrl: string,
+    position: number,
+    videoTrackId: string,
+    audioTrackId: string,
+    signal: AbortSignal,
+): Promise<PlaybackBufferStatus> {
+    const request = new URL(manifestUrl, window.location.href);
+    request.pathname = request.pathname.replace(/\/api\/dash-manifest$/, '/api/buffer-status');
+    request.searchParams.set('t', String(position));
+    request.searchParams.set('video', videoTrackId);
+    request.searchParams.set('audio', audioTrackId);
+    const response = await fetch(request, { cache: 'no-store', signal });
+    if (!response.ok) throw new Error('Server buffer unavailable');
+    return response.json();
+}
+
 // Identity travels as a query parameter in development mode, the same way
 // the other client calls carry it.
 const devUserSuffix = (leading: '?' | '&'): string => {
