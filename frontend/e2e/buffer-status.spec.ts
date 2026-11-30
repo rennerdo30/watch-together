@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { stubAdaptiveStream } from './adaptive-fixture';
 
-test('the seek bar shows separate client ranges and server coverage for the selected tracks', async ({ page }) => {
+test('the seek bar measures both buffers forward from the playhead', async ({ page }) => {
     const source = 'https://youtu.be/buffer-status';
     await stubAdaptiveStream(page, source);
     const samples: URLSearchParams[] = [];
@@ -33,14 +33,13 @@ test('the seek bar shows separate client ranges and server coverage for the sele
     await expect(client).toHaveText('Client 1.3 s');
     await expect(server).toHaveText('Server 3.3 s');
 
-    const clientRanges = page.getByTestId('client-buffer-range');
-    await expect(clientRanges).toHaveCount(2);
+    const clientRange = page.getByTestId('client-buffer-range');
+    await expect(clientRange).toHaveCount(1);
     const duration = Number(await page.getByRole('slider', { name: 'Seek' }).getAttribute('max'));
     const measure = (range: HTMLElement) => [parseFloat(range.style.left), parseFloat(range.style.width)];
-    const [first, second] = await clientRanges.evaluateAll((ranges) =>
-        ranges.map((range) => [(range as HTMLElement).style.left, (range as HTMLElement).style.width]));
-    expect(first.map(parseFloat)).toEqual([expect.closeTo(200 / duration), expect.closeTo(175 / duration)]);
-    expect(second.map(parseFloat)).toEqual([expect.closeTo(400 / duration), expect.closeTo(200 / duration)]);
+    const [clientLeft, clientWidth] = await clientRange.evaluate(measure);
+    expect(clientLeft).toBeCloseTo(250 / duration);
+    expect(clientWidth).toBeCloseTo(125 / duration);
 
     const serverRange = page.getByTestId('server-buffer-range');
     const [left, width] = await serverRange.evaluate(measure);
@@ -53,5 +52,6 @@ test('the seek bar shows separate client ranges and server coverage for the sele
 
     await media.evaluate((video: HTMLVideoElement) => { video.currentTime = 3.9; });
     await expect(client).toHaveText('Client 0.0 s');
+    await expect(clientRange).toHaveCount(0);
     await expect(serverRange).toHaveCount(0);
 });

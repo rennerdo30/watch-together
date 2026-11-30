@@ -1431,20 +1431,18 @@ async def playback_buffer_status(
     current = manager.room_states.get(room_id, {}).get("video_data")
     if not current or current.get("original_url") != url:
         return {"seconds": None, "at_least": False}
-    source = (await get_cached_format(url)) or current
-    if source.get("stream_type") != "dash":
-        return {"seconds": None, "at_least": False}
-
-    video_formats, audio_formats = manifest_formats(source)
-    tracks = []
-    for formats, track in ((video_formats, video_track), (audio_formats, audio_track)):
-        matches = [fmt["url"] for fmt in formats if str(fmt["id"]) == track and fmt["url"]]
-        if len(matches) != 1:
-            return {"seconds": None, "at_least": False}
-        tracks.append(matches[0])
-
-    seconds, at_least = await buffer_status.buffered_ahead(tracks, t, user)
-    return {"seconds": seconds, "at_least": at_least}
+    # A refresh can replace the cached resolve while room players are
+    # still using the manifest generated from the room's saved source.
+    for source in (await get_cached_format(url), current):
+        if not source or source.get("stream_type") != "dash":
+            continue
+        video_formats, audio_formats = manifest_formats(source)
+        video_url = next((fmt["url"] for fmt in video_formats if fmt["id"] == video_track), None)
+        audio_url = next((fmt["url"] for fmt in audio_formats if fmt["id"] == audio_track), None)
+        if video_url and audio_url:
+            seconds, at_least = await buffer_status.buffered_ahead((video_url, audio_url), t, user)
+            return {"seconds": seconds, "at_least": at_least}
+    return {"seconds": None, "at_least": False}
 
 
 @app.get("/api/segment-spans")

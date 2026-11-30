@@ -23,8 +23,8 @@ async def test_room_buffer_status_stops_at_the_first_uncached_audio_or_video_spa
         "stream_type": "dash",
         "available_qualities": [{"format_id": "v1", "video_url": video}],
         "audio_options": [
-            {"format_id": "a1", "audio_url": audio},
-            {"format_id": "a2", "audio_url": other_audio},
+            {"format_id": "140", "audio_url": audio, "language": "ja"},
+            {"format_id": "140", "audio_url": other_audio, "language": "en"},
         ],
         "resolved_by": owner,
     }
@@ -60,7 +60,10 @@ async def test_room_buffer_status_stops_at_the_first_uncached_audio_or_video_spa
     (tmp_path / key).write_bytes(b"x" * 10)
     (tmp_path / f"{key}.meta").write_text(json.dumps({"content_range": "bytes 0-9/30", "size": 10}))
 
-    params = {"url": original, "room": "buffer-room", "t": 0.5, "video": "v1", "audio": "a1"}
+    video_formats, audio_formats = manifest.manifest_formats(item)
+    params = {"url": original, "room": "buffer-room", "t": 0.5,
+              "video": video_formats[0]["id"], "audio": audio_formats[0]["id"]}
+    alternate_params = {**params, "audio": audio_formats[1]["id"]}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
         resp = await client.get("/api/buffer-status", params={**params, "user": owner})
         assert resp.status_code == 200
@@ -71,14 +74,25 @@ async def test_room_buffer_status_stops_at_the_first_uncached_audio_or_video_spa
         bounded = await client.get("/api/buffer-status", params={**params, "user": owner})
         assert bounded.json() == {"seconds": 1.5, "at_least": True}
 
-        alternate = await client.get("/api/buffer-status", params={**params, "user": owner, "audio": "a2"})
+        alternate = await client.get("/api/buffer-status", params={**alternate_params, "user": owner})
         assert alternate.json() == {"seconds": 0.0, "at_least": False}
 
         tables.pop(other_audio)
-        unindexed = await client.get("/api/buffer-status", params={**params, "user": owner, "audio": "a2"})
+        unindexed = await client.get("/api/buffer-status", params={**alternate_params, "user": owner})
         assert unindexed.json()["seconds"] is None
 
         outside = await client.get("/api/buffer-status", params={**params, "user": "outsider@example.com"})
         assert outside.status_code == 403
+
+        async def refreshed_formats(_url):
+            return {
+                **item,
+                "audio_options": [{**track, "audio_url": track["audio_url"] + "?refresh=1"}
+                                  for track in item["audio_options"]],
+            }
+
+        monkeypatch.setattr(main, "get_cached_format", refreshed_formats)
+        old_manifest = await client.get("/api/buffer-status", params={**params, "user": owner})
+        assert old_manifest.json() == bounded.json()
 
     assert memory.get_stats()["hits"] == 0

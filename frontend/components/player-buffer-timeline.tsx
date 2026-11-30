@@ -88,41 +88,38 @@ export function PlayerBufferTimeline({
         };
     }, [media, manifestUrl, videoTrackId, audioTrackId]);
 
-    const rangeStyle = (start: number, end: number) => {
+    const rangeOnTimeline = (start: number, end: number) => {
         const first = Math.max(0, start - timelineStart);
         const last = Math.min(duration, end - timelineStart);
         if (!Number.isFinite(duration) || last <= first) return null;
-        return { left: `${100 * first / duration}%`, width: `${100 * (last - first) / duration}%` };
+        const seconds = last - first;
+        return { seconds, style: { left: `${100 * first / duration}%`, width: `${100 * seconds / duration}%` } };
     };
 
     const currentRange = clientRanges.find(({ start, end }) => start <= currentTime && currentTime < end);
-    const clientSeconds = currentRange ? currentRange.end - currentTime : 0;
+    const clientAhead = currentRange ? rangeOnTimeline(currentTime, currentRange.end) : null;
     // Keep the far edge anchored to the position the server actually sampled.
-    const serverStart = Math.max(currentTime, server?.position ?? 0);
-    const serverEnd = server && server.seconds !== null ? server.position + server.seconds : null;
-    const serverStyle = serverEnd === null ? null : rangeStyle(serverStart, serverEnd);
-    const serverSeconds = serverEnd === null ? null : Math.max(0, serverEnd - serverStart);
+    const serverAhead = server && server.seconds !== null
+        ? rangeOnTimeline(Math.max(currentTime, server.position), server.position + server.seconds)
+        : null;
     let serverLabel = '—';
     if (!manifestUrl || server?.seconds === null) serverLabel = 'unavailable';
-    else if (serverSeconds !== null) serverLabel = `${server?.at_least ? '≥' : ''}${serverSeconds.toFixed(1)} s`;
+    else if (server) serverLabel = `${serverAhead && server.at_least ? '≥' : ''}${(serverAhead?.seconds ?? 0).toFixed(1)} s`;
 
     return (
         <>
             <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-3 h-0.5 overflow-hidden rounded-full bg-white/10">
-                {clientRanges.map(({ start, end }) => {
-                    const style = rangeStyle(start, end);
-                    return style && <span key={start} data-testid="client-buffer-range" className="absolute h-full rounded-full bg-white/80" style={style} />;
-                })}
+                {clientAhead && <span data-testid="client-buffer-range" className="absolute h-full rounded-full bg-white/80" style={clientAhead.style} />}
             </div>
             {manifestUrl && (
                 <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-4 h-0.5 overflow-hidden rounded-full bg-sky-300/15">
-                    {serverStyle && <span data-testid="server-buffer-range" className="absolute h-full rounded-full bg-sky-300" style={serverStyle} />}
+                    {serverAhead && <span data-testid="server-buffer-range" className="absolute h-full rounded-full bg-sky-300" style={serverAhead.style} />}
                 </div>
             )}
             <div className="pointer-events-none absolute right-0 top-full flex gap-3 whitespace-nowrap text-2xs tabular-nums text-white/80">
                 <span data-testid="timeline-client-buffer" className="inline-flex items-center gap-1">
                     <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-white/80" />
-                    Client {clientSeconds.toFixed(1)} s
+                    Client {(clientAhead?.seconds ?? 0).toFixed(1)} s
                 </span>
                 <span data-testid="timeline-server-buffer" className="inline-flex items-center gap-1">
                     <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-sky-300" />

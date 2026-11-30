@@ -16,6 +16,7 @@ import asyncio
 import logging
 import re
 import time
+from hashlib import sha256
 from xml.sax.saxutils import escape, quoteattr
 from typing import Dict, List, Optional, Sequence, Tuple
 from urllib.parse import quote
@@ -387,6 +388,14 @@ def build_mpd(
     return "\n".join(lines)
 
 
+def _representation_id(kind: str, position: int, url: Optional[str]) -> str:
+    # A provider's format ID can repeat across languages and across audio
+    # and video. Tie the manifest ID to this entry and its exact URL so an
+    # open player can still name its rendition after a re-resolve.
+    fingerprint = sha256((url or "").encode()).hexdigest()[:24]
+    return f"{kind}{position}-{fingerprint}"
+
+
 def manifest_formats(cached: dict) -> Tuple[List[dict], List[dict]]:
     """Turn a resolve response into the representations a manifest describes.
 
@@ -396,7 +405,7 @@ def manifest_formats(cached: dict) -> Tuple[List[dict], List[dict]]:
     """
     video_formats = [
         {
-            "id": quality.get("format_id") or f"v{position}",
+            "id": _representation_id("v", position, quality.get("video_url")),
             "url": quality.get("video_url"),
             "width": quality.get("width"),
             "height": quality.get("height"),
@@ -410,7 +419,7 @@ def manifest_formats(cached: dict) -> Tuple[List[dict], List[dict]]:
     ]
     audio_formats = [
         {
-            "id": option.get("format_id") or f"a{position}",
+            "id": _representation_id("a", position, option.get("audio_url")),
             "url": option.get("audio_url"),
             "acodec": option.get("acodec"),
             "abr": option.get("abr"),
