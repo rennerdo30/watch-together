@@ -18,7 +18,7 @@ function seeksSent(page: Page): { timestamp: number }[] {
     socket.on('framesent', ({ payload }) => {
       try {
         const message = JSON.parse(String(payload));
-        if (message?.type === 'seek') sent.push(message.payload ?? message);
+        if (message?.type === 'seek_request') sent.push(message.payload ?? message);
       } catch { /* not JSON */ }
     });
   });

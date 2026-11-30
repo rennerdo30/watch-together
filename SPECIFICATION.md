@@ -134,15 +134,16 @@ Real-time sync uses WebSockets with intelligent drift correction.
 │                                                                  │
 │  Client → Server (on user action):                              │
 │  {                                                               │
-│    "type": "seek" | "play" | "pause",                           │
+│    "type": "seek_request" | "play" | "pause",                   │
 │    "timestamp": 90.0                                            │
 │  }                                                               │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-Room seeks move the playhead immediately. The controls send a room seek when
-the viewer commits it. Engine recovery and source reloads can move the local
-playhead without sending a room seek.
+Room seeks move the playhead immediately. When a viewer commits a seek, the
+controls send `seek_request` and the server broadcasts `seek` to the other
+viewers. Engine recovery and source reloads can move the local playhead
+without sending a room seek.
 
 ### 3. DASH A/V Synchronization
 
@@ -296,7 +297,7 @@ interface VideoState {
 type ClientMessage =
   | { type: 'play'; timestamp: number }
   | { type: 'pause'; timestamp: number }
-  | { type: 'seek'; timestamp: number }
+  | { type: 'seek_request'; timestamp: number }
   | { type: 'queue_add'; url: string }
   | { type: 'queue_remove'; item_id: string }
   | { type: 'queue_reorder'; queue: string[] }

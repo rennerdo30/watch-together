@@ -64,7 +64,9 @@ class TestTwoClientSync:
         room = "sync-join"
         with client.websocket_connect(f"/ws/{room}?user=a@example.com") as ws_a:
             _drain_until(ws_a, "sync")
-            ws_a.send_json({"type": "seek", "payload": {"timestamp": 42.5}})
+            ws_a.send_json({"type": "seek_request", "payload": {"timestamp": 42.5}})
+            ws_a.send_json({"type": "ping", "payload": {}})
+            _drain_until(ws_a, "pong")
 
             with client.websocket_connect(f"/ws/{room}?user=b@example.com") as ws_b:
                 payload = _drain_until(ws_b, "sync")
@@ -102,16 +104,38 @@ class TestTwoClientSync:
             with client.websocket_connect(f"/ws/{room}?user=b@example.com") as ws_b:
                 _drain_until(ws_b, "sync")
 
-                ws_a.send_json({"type": "seek", "payload": {"timestamp": 300.0}})
+                ws_a.send_json({"type": "seek_request", "payload": {"timestamp": 300.0}})
                 payload = _drain_until(ws_b, "seek")
                 assert abs(payload["timestamp"] - 300.0) < SYNC_TOLERANCE_SECONDS
+
+    def test_client_cannot_publish_a_server_seek_event(self, client):
+        """An old tab can still report a media-element jump as a seek."""
+        from connection_manager import manager
+
+        room = "sync-stale-player"
+        with client.websocket_connect(f"/ws/{room}?user=a@example.com") as ws_a:
+            _drain_until(ws_a, "sync")
+            with client.websocket_connect(f"/ws/{room}?user=b@example.com") as ws_b:
+                _drain_until(ws_b, "sync")
+                ws_a.send_json({"type": "seek", "payload": {"timestamp": 300.0}})
+                ws_a.send_json({"type": "ping", "payload": {}})
+                _drain_until(ws_a, "pong")
+                assert manager.room_states[room]["timestamp"] == 0
+                ws_b.send_json({"type": "ping", "payload": {}})
+                for _ in range(10):
+                    kind = ws_b.receive_json()["type"]
+                    assert kind != "seek"
+                    if kind == "pong":
+                        break
+                else:
+                    pytest.fail("viewer B did not receive its pong")
 
     def test_sender_does_not_receive_own_action(self, client):
         """Actions echo to everyone except the originator."""
         room = "sync-echo"
         with client.websocket_connect(f"/ws/{room}?user=a@example.com") as ws_a:
             _drain_until(ws_a, "sync")
-            ws_a.send_json({"type": "seek", "payload": {"timestamp": 5.0}})
+            ws_a.send_json({"type": "seek_request", "payload": {"timestamp": 5.0}})
             ws_a.send_json({"type": "ping", "payload": {"client_time": 1}})
             # The next message must be the pong, not an echoed seek.
             assert _drain_until(ws_a, "pong", limit=3) is not None
@@ -165,7 +189,7 @@ class TestProtocolRobustness:
         room = "sync-oversized"
         with client.websocket_connect(f"/ws/{room}?user=a@example.com") as ws:
             _drain_until(ws, "sync")
-            ws.send_json({"type": "seek", "payload": {"pad": "x" * (100 * 1024 + 100)}})
+            ws.send_json({"type": "seek_request", "payload": {"pad": "x" * (100 * 1024 + 100)}})
             ws.send_json({"type": "ping", "payload": {"client_time": 13}})
             assert _drain_until(ws, "pong")["client_time"] == 13
 
@@ -314,7 +338,7 @@ def test_a_room_seek_is_logged_with_who_where_and_how_soon_after_joining(caplog)
         client = TestClient(app)
         with client.websocket_connect("/ws/seek-log-room?user=mover@example.com") as ws:
             ws.receive_json()
-            ws.send_json({"type": "seek", "payload": {"timestamp": 42.5}})
+            ws.send_json({"type": "seek_request", "payload": {"timestamp": 42.5}})
             ws.send_json({"type": "ping", "payload": {}})
             for _ in range(5):
                 if any("Room seek" in r.getMessage() for r in caplog.records):

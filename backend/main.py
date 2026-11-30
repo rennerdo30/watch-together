@@ -2157,7 +2157,9 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str):
                 sponsor_skipper.rearm(room_id)
                 history_reporter.rearm(room_id)
 
-            elif msg_type == "seek":
+            # Only the controls issue a seek request. A "seek" event is a
+            # server announcement, never a client report of its media clock.
+            elif msg_type == "seek_request":
                 seek_timestamp = payload.get("timestamp", 0)
                 room_state = manager.room_states.get(room_id, {})
                 current_video = room_state.get("video_data")

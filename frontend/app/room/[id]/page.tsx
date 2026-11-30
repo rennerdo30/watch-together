@@ -1032,7 +1032,7 @@ export default function RoomPage() {
         lastLocalSeekAtRef.current = Date.now();
         const video = playerRef.current?.getVideoElement?.();
         if (video) video.playbackRate = 1;
-        sendMsg('seek', { timestamp: time });
+        sendMsg('seek_request', { timestamp: time });
         setSyncState(prev => ({ ...prev, timestamp: time, lastSync: new Date().toLocaleTimeString() }));
     };
     const seekRoom = (time: number) => {

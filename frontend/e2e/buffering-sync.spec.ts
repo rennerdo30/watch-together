@@ -13,7 +13,7 @@ async function openVideo(page: Page, label: string) {
     const server = ws.connectToServer();
     ws.onMessage((message) => {
       const msg = JSON.parse(String(message));
-      if (msg.type === 'seek') seeks.push(msg.payload.timestamp);
+      if (msg.type === 'seek_request') seeks.push(msg.payload.timestamp);
       server.send(message);
     });
     server.onMessage((message) => {
