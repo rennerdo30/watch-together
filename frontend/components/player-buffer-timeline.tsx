@@ -71,7 +71,7 @@ export function PlayerBufferTimeline({
                 );
                 if (!request.signal.aborted) setServer({ ...result, position });
             } catch {
-                if (!request.signal.aborted) setServer({ seconds: null, at_least: false, position });
+                if (!request.signal.aborted) setServer({ seconds: null, position });
             }
         };
         const seek = () => {
@@ -104,7 +104,7 @@ export function PlayerBufferTimeline({
         : null;
     let serverLabel = '—';
     if (!manifestUrl || server?.seconds === null) serverLabel = 'unavailable';
-    else if (server) serverLabel = `${serverAhead && server.at_least ? '≥' : ''}${(serverAhead?.seconds ?? 0).toFixed(1)} s`;
+    else if (server) serverLabel = `${(serverAhead?.seconds ?? 0).toFixed(1)} s`;
 
     return (
         <>

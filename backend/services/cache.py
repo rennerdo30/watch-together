@@ -14,6 +14,7 @@ from urllib.parse import urlparse, parse_qs
 import aiofiles
 
 from collections import OrderedDict
+from collections.abc import Iterator
 
 from core.config import (
     CACHE_DIR,
@@ -116,21 +117,19 @@ class MemoryCache:
         if end is None or start < 0 or end < start:
             return None
         async with self._lock:
-            found = self._covering_range(url, start, end, identity)
-            if found is not None:
-                key, first, total = found
-                data, ctype, _, _ = self._cache[key]
-                self._cache.move_to_end(key)
-                self._hits += 1
-                return data[start - first:end - first + 1], ctype, f'bytes {start}-{end}/{total}'
+            for key, first, last, total in self._verified_ranges(url, identity):
+                if first <= start <= end <= last:
+                    data, ctype, _, _ = self._cache[key]
+                    self._cache.move_to_end(key)
+                    self._hits += 1
+                    return data[start - first:end - first + 1], ctype, f'bytes {start}-{end}/{total}'
         return None
 
-    def contains_range(self, url: str, start: int, end: int, identity: Optional[str]) -> bool:
-        """Check coverage without copying media, touching LRU order, or counting a hit."""
-        return self._covering_range(url, start, end, identity) is not None
+    def cached_ranges(self, url: str, identity: Optional[str]) -> list[tuple[int, int]]:
+        """Snapshot verified byte ranges without copying media or recording hits."""
+        return [(first, last) for _, first, last, _ in self._verified_ranges(url, identity)]
 
-    def _covering_range(self, url: str, start: int, end: int,
-                        identity: Optional[str]) -> tuple[str, int, str] | None:
+    def _verified_ranges(self, url: str, identity: Optional[str]) -> Iterator[tuple[str, int, int, str]]:
         # Only entries from the same stream and cookie identity are candidates.
         stream = self._stream_of(get_segment_cache_key(url, 0, None, identity))
         for key in self._stream_keys.get(stream, ()):
@@ -138,9 +137,8 @@ class MemoryCache:
             match = _CONTENT_RANGE.fullmatch(crange or '')
             if match:
                 first, last = int(match[1]), int(match[2])
-                if len(data) == last - first + 1 and first <= start <= end <= last:
-                    return key, first, match[3]
-        return None
+                if len(data) == last - first + 1:
+                    yield key, first, last, match[3]
 
     async def put(self, key: str, data: bytes, content_type: str, is_audio: bool = False,
                   content_range: str | None = None):

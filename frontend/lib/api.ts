@@ -555,7 +555,6 @@ export function dashManifestUrl(originalUrl: string, roomId: string): string {
 
 export interface PlaybackBufferStatus {
     seconds: number | null;
-    at_least: boolean;
 }
 
 export async function getPlaybackBufferStatus(

@@ -10,7 +10,7 @@ test('the seek bar measures both buffers forward from the playhead', async ({ pa
         samples.push(params);
         const position = Number(params.get('t'));
         await route.fulfill({
-            json: { seconds: Math.abs(position - 2.5) < 0.01 ? 3.25 : 0, at_least: false },
+            json: { seconds: Math.abs(position - 2.5) < 0.01 ? 3.25 : 0 },
         });
     });
     await page.goto(`/room/e2e-buffer-status-${Date.now()}?user=buffer%40example.com`);

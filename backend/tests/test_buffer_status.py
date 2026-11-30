@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 import main
-from services import buffer_status, cache, manifest, stream_owner
+from services import cache, manifest, stream_owner
 from services.mp4_index import SegmentTable
 
 
@@ -40,25 +40,32 @@ async def test_room_buffer_status_stops_at_the_first_uncached_audio_or_video_spa
     memory = cache.MemoryCache()
     monkeypatch.setattr(cache, "memory_cache", memory)
     monkeypatch.setattr(cache, "CACHE_DIR", str(tmp_path))
-    table = SegmentTable(offsets=(0, 10, 20), starts=(0.0, 2.0, 4.0), duration=6.0, sizes=(10, 10, 10))
+    table = SegmentTable(
+        offsets=tuple(range(0, 480, 10)),
+        starts=tuple(float(i) for i in range(0, 96, 2)),
+        duration=96.0,
+        sizes=(10,) * 48,
+    )
     tables = {video: table, audio: table, other_audio: table}
     monkeypatch.setattr(manifest, "segment_table_for", tables.get)
 
     async def store(url: str, start: int, end: int, identity: str | None) -> None:
         await memory.put(
             cache.get_segment_cache_key(url, start, end, identity),
-            b"x" * (end - start + 1), "video/mp4", content_range=f"bytes {start}-{end}/30",
+            b"x" * (end - start + 1), "video/mp4", content_range=f"bytes {start}-{end}/480",
         )
 
-    # A larger memory entry serves two complete segments. Audio's first
-    # segment is on disk, the second is under the wrong identity, and a
-    # hit beyond the gap must not inflate the number.
-    await store(video, 0, 29, owner)
-    await store(audio, 10, 19, None)
-    await store(audio, 20, 29, owner)
+    # One memory entry serves every video segment. The audio's opening
+    # segment is on disk, then a memory span covers past the former limit.
+    # The next segment is under the wrong identity, and a hit beyond the
+    # gap must not inflate the number.
+    await store(video, 0, 479, owner)
+    await store(audio, 10, 389, owner)
+    await store(audio, 390, 399, None)
+    await store(audio, 400, 479, owner)
     key, _ = cache.get_segment_disk_key(audio, 0, 9, owner)
     (tmp_path / key).write_bytes(b"x" * 10)
-    (tmp_path / f"{key}.meta").write_text(json.dumps({"content_range": "bytes 0-9/30", "size": 10}))
+    (tmp_path / f"{key}.meta").write_text(json.dumps({"content_range": "bytes 0-9/480", "size": 10}))
 
     video_formats, audio_formats = manifest.manifest_formats(item)
     params = {"url": original, "room": "buffer-room", "t": 0.5,
@@ -67,15 +74,11 @@ async def test_room_buffer_status_stops_at_the_first_uncached_audio_or_video_spa
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
         resp = await client.get("/api/buffer-status", params={**params, "user": owner})
         assert resp.status_code == 200
-        assert resp.json() == {"seconds": 1.5, "at_least": False}
+        assert resp.json() == {"seconds": 77.5}
         assert "no-store" in resp.headers["cache-control"]
 
-        monkeypatch.setattr(buffer_status, "MAX_SEGMENTS_PER_TRACK", 1)
-        bounded = await client.get("/api/buffer-status", params={**params, "user": owner})
-        assert bounded.json() == {"seconds": 1.5, "at_least": True}
-
         alternate = await client.get("/api/buffer-status", params={**alternate_params, "user": owner})
-        assert alternate.json() == {"seconds": 0.0, "at_least": False}
+        assert alternate.json() == {"seconds": 0.0}
 
         tables.pop(other_audio)
         unindexed = await client.get("/api/buffer-status", params={**alternate_params, "user": owner})
@@ -93,6 +96,10 @@ async def test_room_buffer_status_stops_at_the_first_uncached_audio_or_video_spa
 
         monkeypatch.setattr(main, "get_cached_format", refreshed_formats)
         old_manifest = await client.get("/api/buffer-status", params={**params, "user": owner})
-        assert old_manifest.json() == bounded.json()
+        assert old_manifest.json() == resp.json()
+
+        await store(audio, 390, 399, owner)
+        complete = await client.get("/api/buffer-status", params={**params, "user": owner})
+        assert complete.json() == {"seconds": 95.5}
 
     assert memory.get_stats()["hits"] == 0
