@@ -360,7 +360,8 @@ def _parse_server_exits_list(raw_items: Any) -> List[ExitNode]:
         if item.get("enabled", True) is False:
             continue
         exit_id = str(item.get("id") or f"exit-{idx + 1}").strip()
-        if not exit_id or exit_id.startswith("user:") or exit_id in seen_ids:
+        if (not exit_id or exit_id == stream_owner.DIRECT_EXIT_ID
+                or exit_id.startswith("user:") or exit_id in seen_ids):
             logger.warning("Skipping invalid or duplicate server exit id: %r", exit_id)
             continue
         kind = str(item.get("kind") or "proxy").strip().lower()
@@ -461,7 +462,7 @@ class EgressManager:
 
     @property
     def require_exit(self) -> bool:
-        return self._require_exit or bool(self._server_exits)
+        return self._require_exit
 
     def configure(
         self,
@@ -508,15 +509,16 @@ class EgressManager:
                 f"{e.id}({e.country or '?'}, {e.kind})" for e in self._server_exits
             )
             logger.info(
-                "YouTube exit routing enabled (%d server exit(s)): %s (direct bypass disabled)",
+                "YouTube exit routing enabled (%d server exit(s)): %s (%s)",
                 len(self._server_exits), summary,
+                "exit required" if self.require_exit else "direct playback preferred",
             )
         elif self._require_exit:
             logger.warning(
                 "YOUTUBE_REQUIRE_EXIT is enabled but no server exits are configured"
             )
         else:
-            logger.info("YouTube server exit pool is empty; direct egress allowed until exits are configured")
+            logger.info("YouTube server exit pool is empty; direct egress allowed")
 
     # ----- Per-user BYO egress persistence & validation ---------------------
 
@@ -743,11 +745,7 @@ class EgressManager:
         return (time.monotonic() - failed_at) < config.YOUTUBE_EXIT_FAILURE_COOLDOWN_SECONDS
 
     def rank_server_exits(self, client_country: Optional[str]) -> List[ExitNode]:
-        """Order server exits by health, exact country match, distance, then priority.
-
-        Never omits an exit just because the user's country matches the hosting
-        server's country: all YouTube traffic routes through an exit.
-        """
+        """Order server exits by health, exact country match, distance, then priority."""
         norm_country = normalize_country_code(client_country)
         indexed = list(enumerate(self._server_exits))
 
@@ -792,6 +790,14 @@ class EgressManager:
             planned.extend(self.rank_server_exits(client_country))
 
         return planned
+
+    async def video_routes(self, *, user_email: Optional[str],
+                           client_country: Optional[str]) -> list[Optional[ExitNode]]:
+        """Try the host first for automatic video routing. None means direct."""
+        exits = await self.plan_exits(user_email=user_email, client_country=client_country)
+        if self.require_exit or (exits and exits[0].is_user_exit):
+            return list(exits)
+        return [None, *exits]
 
     async def resolve_exit_by_id(self, exit_id: Optional[str]) -> Optional[ExitNode]:
         if not exit_id:
@@ -893,18 +899,20 @@ class EgressManager:
         user_email: Optional[str] = None,
         client_country: Optional[str] = None,
     ) -> httpx.AsyncClient:
-        """Select the HTTP client for `url`: bound exit -> YouTube exit -> direct.
-
-        Any stream URL registered with a resolving exit always uses that exit
-        (matching the IP signed into YouTube's googlevideo URLs). Any other
-        YouTube URL routes through the planned exit pool when exits are active
-        so YouTube traffic never leaks the hosting server's direct IP.
-        """
+        """Use the URL's bound route, or the configured pool for unbound YouTube URLs."""
         chosen_id = exit_id or stream_owner.exit_of(url)
+        if chosen_id == stream_owner.DIRECT_EXIT_ID:
+            if self.require_exit:
+                raise NoExitAvailableError("Direct YouTube playback is disabled")
+            return fallback_client
         if chosen_id:
-            client = await self.get_http_client(chosen_id)
+            try:
+                client = await self.get_http_client(chosen_id)
+            except Exception as exc:
+                raise NoExitAvailableError("The video's YouTube exit is unavailable") from exc
             if client is not None:
                 return client
+            raise NoExitAvailableError("The video's YouTube exit is unavailable")
 
         if is_youtube_url(url):
             planned = await self.plan_exits(
@@ -918,7 +926,7 @@ class EgressManager:
                         return client
                 except Exception as exc:
                     logger.warning("Could not open HTTP client for exit %s: %s", node.id, exc)
-            if self.require_exit:
+            if planned or self.require_exit:
                 raise NoExitAvailableError("No YouTube proxy/VPN exit is available")
 
         return fallback_client

@@ -12,6 +12,7 @@ import os
 import pathlib
 import socket
 import subprocess
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -215,6 +216,129 @@ class TestGeoIPAndExitSelection:
 # ---------------------------------------------------------------------------
 
 class TestGeoBlockFallbackAndBoundExit:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("direct_result", ["ok", "geo", "media_refused", "bot_check"])
+    async def test_routes_each_video_from_germany_first(self, monkeypatch, direct_result):
+        egress.configure([DE_EXIT, JP_EXIT], require_exit=False)
+        tried = []
+        probed = []
+
+        def extract(url, opts):
+            proxy = opts.get("proxy")
+            tried.append(proxy or "direct")
+            if not proxy and direct_result == "geo":
+                inner = GeoRestrictedError("Not available in your country", countries=["JP"])
+                raise DownloadError("geo", exc_info=(type(inner), inner, None))
+            if not proxy and direct_result == "bot_check":
+                opts["logger"].warning("Sign in to confirm you're not a bot.")
+                return {"formats": []}
+            return _fake_yt_info()
+
+        async def open_media(client, url, headers):
+            probed.append(headers.get("Range"))
+            return httpx.Response(403 if direct_result == "media_refused" else 206), None
+
+        monkeypatch.setattr(main, "_extract_with_options", extract)
+        monkeypatch.setattr(main, "open_upstream_stream", open_media)
+        async with httpx.AsyncClient() as direct:
+            async def direct_client():
+                return direct
+
+            monkeypatch.setattr(main, "get_proxy_client", direct_client)
+            original = f"https://www.youtube.com/watch?v={direct_result}"
+            result = await main.resolve_url(original, client_country="DE" if direct_result == "geo" else "JP")
+            if direct_result == "ok":
+                assert tried == ["direct"]
+                assert probed and set(probed) == {"bytes=0-0"}
+                assert result["resolved_exit"] == "direct"
+            else:
+                assert tried == ["direct", "socks5h://wg-exit-jp:1080"]
+                assert result["resolved_exit"] == "jp"
+            stream_owner.forget_all()
+            cached = await main.resolve_url(original, client_country="DE")
+            assert cached["resolved_exit"] == result["resolved_exit"]
+            client = await egress.http_client_for_url(result["video_url"], direct, client_country="DE")
+            assert (client is direct) == (direct_result == "ok")
+            if client is not direct:
+                assert client._wt_exit_id == "jp"
+            else:
+                egress.configure([JP_EXIT], require_exit=True)
+                strict = await main.resolve_url(original, client_country="JP")
+                assert tried == ["direct", "socks5h://wg-exit-jp:1080"]
+                assert strict["resolved_exit"] == "jp"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("manifest_exit", ["direct", "jp"])
+    async def test_route_is_bound_to_the_signed_url_and_inherited_by_manifest_children(self, manifest_exit):
+        egress.configure([DE_EXIT, JP_EXIT], require_exit=False)
+        signed = "https://cdn.googlevideo.com/videoplayback?itag=137&clen=1000&lmt=1"
+        direct_url = signed + "&sig=germany"
+        regional_url = signed + "&sig=japan"
+        playlist = "https://manifest.googlevideo.com/master.m3u8"
+        stream_owner.remember({"stream_url": direct_url, "resolved_exit": "direct"})
+        stream_owner.remember({"stream_url": regional_url, "resolved_exit": "jp"})
+        stream_owner.remember({"stream_url": playlist, "resolved_exit": manifest_exit})
+        main.rewrite_hls_manifest("#EXTM3U\nchild.m3u8\n", playlist, "/api/proxy?url=")
+        child = "https://manifest.googlevideo.com/child.m3u8"
+        main.rewrite_hls_manifest("#EXTM3U\n#EXTINF:5,\nfragment.ts\n", child, "/api/proxy?url=")
+        async with httpx.AsyncClient() as direct:
+            assert await egress.http_client_for_url(direct_url, direct, client_country="JP") is direct
+            client = await egress.http_client_for_url(regional_url, direct, client_country="DE")
+            assert client._wt_exit_id == "jp"
+            for url in (child, "https://manifest.googlevideo.com/fragment.ts"):
+                fetched = await egress.http_client_for_url(url, direct, client_country="DE")
+                assert fetched is (direct if manifest_exit == "direct" else client)
+
+    @pytest.mark.asyncio
+    async def test_hls_checks_a_fragment_and_uses_the_redirected_playlist_base(self, monkeypatch):
+        egress.configure([DE_EXIT, JP_EXIT], require_exit=False)
+        master = "https://manifest.googlevideo.com/top.m3u8"
+        redirected = "https://media.googlevideo.com/folder/top.m3u8"
+        child = "https://media.googlevideo.com/folder/720.m3u8"
+        fragment = "https://media.googlevideo.com/folder/first.ts"
+        calls = []
+
+        async with httpx.AsyncClient() as direct:
+            async def direct_client():
+                return direct
+
+            async def open_media(client, url, headers):
+                assert client is direct
+                calls.append((url, headers.get("Range")))
+                if url == master:
+                    return httpx.Response(200, text="#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=600000\n720.m3u8\n"), SimpleNamespace(url=redirected)
+                if url == child:
+                    return httpx.Response(200, text="#EXTM3U\n#EXTINF:5,\nfirst.ts\n"), SimpleNamespace(url=child)
+                assert url == fragment and headers["Range"] == "bytes=0-0"
+                return httpx.Response(206), SimpleNamespace(url=fragment)
+
+            monkeypatch.setattr(main, "get_proxy_client", direct_client)
+            monkeypatch.setattr(main, "open_upstream_stream", open_media)
+            monkeypatch.setattr(main, "_extract_with_options", lambda *_: {
+                "title": "HLS sample", "is_live": True,
+                "formats": [{"url": master, "protocol": "m3u8_native", "height": 720,
+                             "vcodec": "avc1", "acodec": "mp4a"}],
+            })
+            resolved = await main.resolve_url("https://youtu.be/hls-routing", client_country="JP")
+            assert resolved["resolved_exit"] == "direct"
+            assert calls == [(master, None), (child, None), (fragment, "bytes=0-0")]
+
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app),
+                                        base_url="http://testserver") as frontend:
+                for url in (master, child):
+                    result = await frontend.get("/api/proxy", params={"url": url, "user": "viewer@example.com"})
+                    assert result.status_code == 200
+            assert stream_owner.exit_of(fragment) == "direct"
+
+    @pytest.mark.asyncio
+    async def test_a_missing_bound_exit_never_reuses_the_url_on_another_exit(self):
+        egress.configure([DE_EXIT], require_exit=False)
+        media = "https://cdn.googlevideo.com/videoplayback?sig=japan"
+        stream_owner.remember({"stream_url": media, "resolved_exit": "jp"})
+        async with httpx.AsyncClient() as direct:
+            with pytest.raises(NoExitAvailableError):
+                await egress.http_client_for_url(media, direct)
+
     def test_classifier_detects_geo_restricted_exception_and_countries(self):
         inner = GeoRestrictedError(
             "The uploader has not made this video available in your country",
@@ -493,7 +617,7 @@ class TestUserEgressAPI:
 
     @pytest.mark.asyncio
     async def test_proxy_and_wireguard_secrets_encrypted_never_returned_and_isolated(self):
-        egress.configure([DE_EXIT, JP_EXIT], require_exit=True)
+        egress.configure([DE_EXIT, JP_EXIT], require_exit=False)
         client = TestClient(main.app)
 
         # Save personal authenticated proxy for Alice.
@@ -521,10 +645,12 @@ class TestUserEgressAPI:
         # Alice's plan puts her personal exit first, then server exits.
         alice_plan = await egress.plan_exits(user_email="alice@example.com", client_country="DE")
         assert [e.id for e in alice_plan] == ["user:alice@example.com", "de", "jp"]
+        assert await egress.video_routes(user_email="alice@example.com", client_country="DE") == alice_plan
 
         # Bob MUST NOT see or use Alice's personal proxy!
         bob_plan = await egress.plan_exits(user_email="bob@example.com", client_country="DE")
         assert [e.id for e in bob_plan] == ["de", "jp"]
+        assert await egress.video_routes(user_email="bob@example.com", client_country="DE") == [None, *bob_plan]
 
         # Upload WireGuard config for Alice — private key never returned or stored in plaintext.
         res_wg = client.put(
@@ -548,6 +674,7 @@ class TestUserEgressAPI:
         # With fallback_to_server=False, only Alice's personal WireGuard is planned.
         alice_wg_only = await egress.plan_exits(user_email="alice@example.com", client_country="JP")
         assert [e.id for e in alice_wg_only] == ["user:alice@example.com"]
+        assert await egress.video_routes(user_email="alice@example.com", client_country="JP") == alice_wg_only
 
         # DELETE wipes config and resets to auto.
         res_del = client.delete("/api/user/egress?user=alice@example.com")

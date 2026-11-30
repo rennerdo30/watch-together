@@ -180,16 +180,16 @@ def check_single_worker() -> None:
         )
 
 
-async def fetch_upstream_body(client, url: str, headers: dict):
+async def fetch_upstream_body(client: httpx.AsyncClient, url: str, headers: dict) -> tuple[httpx.Response, str]:
     """Fetch a small upstream resource (a manifest) in full.
 
     Uses the same validation and IP pinning as segment streaming, then
     reads the body so callers can rewrite it.
     """
-    response, _pinned = await open_upstream_stream(client, url, headers)
+    response, pinned = await open_upstream_stream(client, url, headers)
     try:
         await response.aread()
-        return response
+        return response, pinned.url
     finally:
         await response.aclose()
 
@@ -239,10 +239,15 @@ async def _playable_source(url: str, known: Optional[dict], room_id: str, *,
     formats) raises: on demand that reason belongs to the caller, and
     speculation discards it either way.
     """
-    if known and stream_expiry.is_fresh(known, min_lifetime):
+    direct_disabled = (egress.require_exit and known
+                       and known.get(stream_owner.RESOLVED_EXIT_KEY) == stream_owner.DIRECT_EXIT_ID)
+    if known and not direct_disabled and stream_expiry.is_fresh(known, min_lifetime):
         return known
     remaining = stream_expiry.seconds_remaining(known or {})
-    logger.info("Stream URLs of %s have %.0fs left; resolving it again", url, remaining or 0)
+    if direct_disabled:
+        logger.info("Direct playback is disabled; resolving %s through an exit", url)
+    else:
+        logger.info("Stream URLs of %s have %.0fs left; resolving it again", url, remaining or 0)
     try:
         extra = {"client_country": client_country} if client_country is not None else {}
         fresh = await resolve_url(url, user_agent, refresh=True,
@@ -668,6 +673,7 @@ async def get_proxy_client():
     if _proxy_client is None:
         _proxy_client = httpx.AsyncClient(
             follow_redirects=False,
+            trust_env=False,
             timeout=httpx.Timeout(connect=10.0, read=300.0, write=10.0, pool=None),
             limits=httpx.Limits(max_connections=100, max_keepalive_connections=20)
         )
@@ -860,6 +866,64 @@ async def resolve_url(url: str, user_agent: str = None, *, refresh: bool = False
     return await asyncio.shield(task)
 
 
+async def _can_play_directly(video: dict, user_agent: Optional[str]) -> bool:
+    """Confirm playback with bounded requests before choosing direct egress."""
+    client = await get_proxy_client()
+    owner = video[stream_owner.RESOLVED_BY_KEY]
+
+    async def fetch(url: str, *, playlist: bool = False) -> tuple[bool, Optional[str]]:
+        headers = {
+            "User-Agent": user_agent or DEFAULT_USER_AGENT,
+            "Referer": "https://www.youtube.com/",
+            "Accept-Encoding": "identity",
+        }
+        if owner and (cookie := get_cookie_header(owner, url)):
+            headers["Cookie"] = cookie
+        if not playlist:
+            headers["Range"] = "bytes=0-0"
+        response, pinned = await open_upstream_stream(client, url, headers)
+        try:
+            if response.status_code not in (200, 206):
+                return False, None
+            if not playlist:
+                return True, None
+            data = bytearray()
+            async for chunk in response.aiter_bytes():
+                if len(data) + len(chunk) > 256 * 1024:
+                    return False, None
+                data.extend(chunk)
+            text = data.decode("utf-8-sig", errors="replace").lstrip()
+            if not text.startswith("#EXTM3U"):
+                return False, None
+            uri = next((line for line in map(str.strip, text.splitlines())
+                        if line and not line.startswith("#")), None)
+            return "#EXT-X-STREAM-INF:" not in text, urljoin(pinned.url, uri) if uri else None
+        finally:
+            await response.aclose()
+
+    try:
+        async with asyncio.timeout(8):
+            if video.get("stream_type") == "hls":
+                url = video["stream_url"]
+                for _ in range(3):
+                    media_playlist, next_url = await fetch(url, playlist=True)
+                    if next_url is None:
+                        return False
+                    if media_playlist:
+                        playable, _ = await fetch(next_url)
+                        return playable
+                    url = next_url
+                return False
+            for url in dict.fromkeys((video.get("video_url") or video["stream_url"], video.get("audio_url"))):
+                if url:
+                    playable, _ = await fetch(url)
+                    if not playable:
+                        return False
+            return True
+    except (UnsafeUpstreamError, httpx.HTTPError, TimeoutError, ValueError):
+        return False
+
+
 async def _resolve_video(user_email: Optional[str], url: str, user_agent: str = None, *,
                          refresh: bool = False, cookie_owner: Optional[str] = None,
                          client_country: Optional[str] = None) -> dict:
@@ -882,34 +946,30 @@ async def _resolve_video(user_email: Optional[str], url: str, user_agent: str = 
     # every member — sender included — resolve the same URL again. Signed
     # stream URLs stay valid for hours, so within the cache TTL those are
     # all the same answer.
+    youtube_target = is_youtube_url(url)
+    exit_candidates = (await egress.video_routes(user_email=user_email, client_country=client_country)
+                       if youtube_target else [None])
+    if not exit_candidates:
+        raise HTTPException(status_code=503, detail="No YouTube proxy/VPN exit is configured.")
+
     cached = None if refresh else await get_cached_format(url)
     if cached and cached.get("stream_url"):
-        stream_owner.remember(cached)
-        logger.info(f"Resolve cache hit: {url} (User: {user_email or 'anonymous'})")
-        startup_timing.record_resolve(url, (time.monotonic() - started) * 1000,
-                                      startup_timing.RESOLVE_CACHED)
-        return cached
-
-    youtube_target = is_youtube_url(url)
-    if youtube_target:
-        planned_exits = await egress.plan_exits(
-            user_email=user_email, client_country=client_country
-        )
-        if not planned_exits and egress.require_exit:
-            raise HTTPException(
-                status_code=503,
-                detail="No YouTube proxy/VPN exit is configured.",
-            )
-        exit_candidates: list = list(planned_exits) if planned_exits else [None]
-    else:
-        exit_candidates = [None]
+        cached_route = cached.get(stream_owner.RESOLVED_EXIT_KEY)
+        allowed_routes = {node.id if node is not None else stream_owner.DIRECT_EXIT_ID
+                          for node in exit_candidates}
+        if not youtube_target or cached_route in allowed_routes or (cached_route is None and not egress.require_exit):
+            stream_owner.remember(cached)
+            logger.info(f"Resolve cache hit: {url} (User: {user_email or 'anonymous'})")
+            startup_timing.record_resolve(url, (time.monotonic() - started) * 1000,
+                                          startup_timing.RESOLVE_CACHED)
+            return cached
 
     logger.info(
         "Resolving URL: %s (User: %s, Country: %s, Exits: %s)",
         url,
         user_email or "anonymous",
         client_country or "unknown",
-        ",".join(e.id for e in exit_candidates if e is not None) or "direct",
+        ",".join(e.id if e is not None else "direct" for e in exit_candidates),
     )
 
     os.makedirs(YTDLP_CACHE_DIR, exist_ok=True)
@@ -955,6 +1015,9 @@ async def _resolve_video(user_email: Optional[str], url: str, user_agent: str = 
             exit_idx += 1
 
             exit_opts = dict(base_opts)
+            route = exit_node.id if exit_node is not None else stream_owner.DIRECT_EXIT_ID
+            if youtube_target and exit_node is None:
+                exit_opts["proxy"] = ""
             if exit_node is not None:
                 try:
                     proxy_url = await egress.runtime_proxy_url(exit_node)
@@ -1002,8 +1065,6 @@ async def _resolve_video(user_email: Optional[str], url: str, user_agent: str = 
                     info = await asyncio.to_thread(_extract_with_options, url, ydl_opts)
                     logger.info("%s took %.0f ms for %s", label,
                                 (time.monotonic() - attempt_started) * 1000, url)
-                    if tracking_sink:
-                        history_reporter.remember_captured(cookie_owner, url, tracking_sink)
                     stream_info = _extract_stream_url(info)
 
                     if stream_info and stream_info.get('url'):
@@ -1013,8 +1074,17 @@ async def _resolve_video(user_email: Optional[str], url: str, user_agent: str = 
                         # later fetch of them must carry the same cookies and
                         # exit, whoever asks. See services/stream_owner.
                         response[stream_owner.RESOLVED_BY_KEY] = cookie_owner if has_cookies else None
+                        if youtube_target:
+                            response[stream_owner.RESOLVED_EXIT_KEY] = route
+                        if youtube_target and exit_node is None and exit_idx < len(exit_candidates):
+                            if not await _can_play_directly(response, user_agent):
+                                last_error = "Direct media probe failed"
+                                logger.info("YouTube media unavailable directly for %s; trying a regional exit", url)
+                                switch_exit = True
+                                break
+                        if tracking_sink:
+                            history_reporter.remember_captured(cookie_owner, url, tracking_sink, exit_id=route)
                         if exit_node is not None:
-                            response[stream_owner.RESOLVED_EXIT_KEY] = exit_node.id
                             if exit_node.country:
                                 response[stream_owner.RESOLVED_EXIT_COUNTRY_KEY] = exit_node.country
                             egress.record_exit_result(exit_node.id, ok=True)
@@ -1032,49 +1102,37 @@ async def _resolve_video(user_email: Optional[str], url: str, user_agent: str = 
                         return response
 
                     classified = classify_ytdlp_failure(None, "", attempt_logger.messages)
-                    if classified.is_geo_blocked and exit_node is not None:
-                        saw_geo_block = True
-                        last_error = classified.reason or "Video is geo-blocked"
-                        logger.warning(
-                            "YouTube geo-blocked via exit %s (%s) for %s; trying next exit",
-                            exit_node.id, exit_node.country or "custom", url,
-                        )
-                        if classified.available_countries:
-                            preferred = set(classified.available_countries)
-                            exit_candidates[exit_idx:] = sorted(
-                                exit_candidates[exit_idx:],
-                                key=lambda n: 0 if (n and n.country in preferred) else 1,
-                            )
-                        switch_exit = True
-                        break
                     logger.info(f"{label}: no playable formats")
                 except Exception as e:
                     last_error = str(e)
                     classified = classify_ytdlp_failure(e, last_error, attempt_logger.messages)
-                    if exit_node is not None and classified.is_geo_blocked:
-                        saw_geo_block = True
-                        logger.warning(
-                            "YouTube geo-blocked via exit %s (%s) for %s; trying next exit",
-                            exit_node.id, exit_node.country or "custom", url,
-                        )
-                        if classified.available_countries:
-                            preferred = set(classified.available_countries)
-                            exit_candidates[exit_idx:] = sorted(
-                                exit_candidates[exit_idx:],
-                                key=lambda n: 0 if (n and n.country in preferred) else 1,
-                            )
-                        switch_exit = True
-                        break
-                    if exit_node is not None and classified.is_proxy_error:
-                        saw_proxy_error = True
-                        egress.record_exit_result(exit_node.id, ok=False, reason=classified.reason)
-                        logger.warning(
-                            "YouTube exit %s (%s) transport error for %s: %s; trying next exit",
-                            exit_node.id, exit_node.country or "custom", url, last_error[:150],
-                        )
-                        switch_exit = True
-                        break
                     logger.info(f"{label} failed: {last_error[:150]}")
+
+                if youtube_target and classified.is_geo_blocked:
+                    saw_geo_block = True
+                    last_error = classified.reason or "Video is geo-blocked"
+                    logger.info("YouTube geo-blocked via %s for %s", route, url)
+                    if classified.available_countries:
+                        preferred = set(classified.available_countries)
+                        exit_candidates[exit_idx:] = sorted(
+                            exit_candidates[exit_idx:],
+                            key=lambda node: 0 if node and node.country in preferred else 1,
+                        )
+                    switch_exit = True
+                    break
+                if (youtube_target and classified.is_proxy_error
+                        and (exit_node is not None or exit_idx < len(exit_candidates))):
+                    saw_proxy_error = True
+                    if exit_node is not None:
+                        egress.record_exit_result(exit_node.id, ok=False, reason=classified.reason)
+                    logger.info("YouTube transport error via %s for %s", route, url)
+                    switch_exit = True
+                    break
+                if (youtube_target and exit_node is None and exit_idx < len(exit_candidates)
+                        and "confirm you're not a bot" in classified.reason.lower()):
+                    logger.info("YouTube challenged the host IP for %s; trying a regional exit", url)
+                    switch_exit = True
+                    break
 
             if not switch_exit:
                 # Non-geo, non-proxy failure (e.g., private, deleted, or age-restricted):
@@ -1110,7 +1168,14 @@ async def _resolve_video(user_email: Optional[str], url: str, user_agent: str = 
 # HLS/DASH Proxy
 # ============================================================================
 
-def rewrite_dash_manifest(content: str, base_url: str, proxy_base: str) -> str:
+def _proxy_manifest_url(url: str, base_url: str, proxy_base: str, exit_id: Optional[str]) -> str:
+    full_url = urljoin(base_url, url)
+    if exit_id and is_youtube_url(full_url):
+        stream_owner.bind_exit(full_url, exit_id)
+    return f"{proxy_base}{quote(full_url, safe='')}"
+
+
+def rewrite_dash_manifest(content: str, base_url: str, proxy_base: str, exit_id: Optional[str] = None) -> str:
     """Rewrite URLs in DASH MPD manifest to go through our proxy.
 
     Handles:
@@ -1118,12 +1183,12 @@ def rewrite_dash_manifest(content: str, base_url: str, proxy_base: str) -> str:
     - media/initialization attributes in SegmentTemplate
     - Absolute URLs in various attributes
     """
+    exit_id = exit_id or stream_owner.exit_of(base_url)
     # Replace BaseURL content
     def replace_baseurl(match):
         url = match.group(1).strip()
         if url and not url.startswith('data:'):
-            full_url = url if url.startswith('http') else urljoin(base_url, url)
-            return f'<BaseURL>{proxy_base}{quote(full_url, safe="")}</BaseURL>'
+            return f'<BaseURL>{_proxy_manifest_url(url, base_url, proxy_base, exit_id)}</BaseURL>'
         return match.group(0)
 
     content = re.sub(r'<BaseURL>([^<]+)</BaseURL>', replace_baseurl, content)
@@ -1133,7 +1198,7 @@ def rewrite_dash_manifest(content: str, base_url: str, proxy_base: str) -> str:
         attr_name = match.group(1)
         url = match.group(2)
         if url.startswith('http'):
-            return f'{attr_name}="{proxy_base}{quote(url, safe="")}"'
+            return f'{attr_name}="{_proxy_manifest_url(url, base_url, proxy_base, exit_id)}"'
         return match.group(0)
 
     # Handle media="url" and initialization="url" attributes
@@ -1145,10 +1210,11 @@ def rewrite_dash_manifest(content: str, base_url: str, proxy_base: str) -> str:
     return content
 
 
-def rewrite_hls_manifest(content: str, base_url: str, proxy_base: str) -> str:
+def rewrite_hls_manifest(content: str, base_url: str, proxy_base: str, exit_id: Optional[str] = None) -> str:
     """Rewrite URLs in HLS manifest to go through our proxy."""
     lines = content.split('\n')
     result = []
+    exit_id = exit_id or stream_owner.exit_of(base_url)
 
     for line in lines:
         line = line.strip()
@@ -1160,14 +1226,12 @@ def rewrite_hls_manifest(content: str, base_url: str, proxy_base: str) -> str:
             if 'URI="' in line:
                 def replace_uri(match):
                     uri = match.group(1)
-                    full_url = uri if uri.startswith('http') else urljoin(base_url, uri)
-                    return f'URI="{proxy_base}{quote(full_url, safe="")}"'
+                    return f'URI="{_proxy_manifest_url(uri, base_url, proxy_base, exit_id)}"'
                 line = re.sub(r'URI="([^"]+)"', replace_uri, line)
             result.append(line)
             continue
 
-        full_url = line if line.startswith('http') else urljoin(base_url, line)
-        result.append(f"{proxy_base}{quote(full_url, safe='')}")
+        result.append(_proxy_manifest_url(line, base_url, proxy_base, exit_id))
 
     return '\n'.join(result)
 
@@ -1573,16 +1637,16 @@ async def proxy_stream(
     try:
         if is_hls_manifest:
             logger.info(f"Proxying HLS manifest for {url[:100]}...")
-            response = await fetch_upstream_body(segment_client, url, outgoing_headers)
+            response, source_url = await fetch_upstream_body(segment_client, url, outgoing_headers)
             if response.status_code >= 400:
                 return Response(content=response.text, status_code=response.status_code)
 
-            rewritten = rewrite_hls_manifest(response.text, url, proxy_base)
+            rewritten = rewrite_hls_manifest(response.text, source_url, proxy_base, bound_exit)
 
             # Initialize prefetch session and parse manifest for segment URLs
             is_audio = is_audio_url(url)
             session = await get_or_create_session(url, is_audio=is_audio, identity=fetch_identity)
-            await session.parse_hls_manifest(response.text, url)
+            await session.parse_hls_manifest(response.text, source_url)
 
             return Response(
                 content=rewritten,
@@ -1594,11 +1658,11 @@ async def proxy_stream(
             )
         elif is_dash_manifest:
             logger.info(f"Proxying DASH manifest for {url[:100]}...")
-            response = await fetch_upstream_body(segment_client, url, outgoing_headers)
+            response, source_url = await fetch_upstream_body(segment_client, url, outgoing_headers)
             if response.status_code >= 400:
                 return Response(content=response.text, status_code=response.status_code)
 
-            rewritten = rewrite_dash_manifest(response.text, url, proxy_base)
+            rewritten = rewrite_dash_manifest(response.text, source_url, proxy_base, bound_exit)
             return Response(
                 content=rewritten,
                 media_type="application/dash+xml",
@@ -1866,13 +1930,13 @@ async def proxy_stream(
                 if "mpegurl" in ctype:
                     content = await r.aread()
                     text = content.decode('utf-8', errors='replace')
-                    rewritten = rewrite_hls_manifest(text, url, proxy_base)
+                    rewritten = rewrite_hls_manifest(text, pinned.url, proxy_base, bound_exit)
                     return Response(content=rewritten, media_type="application/vnd.apple.mpegurl",
                                     headers={"Access-Control-Allow-Origin": "*", "Cache-Control": MANIFEST_CACHE_CONTROL})
                 elif "dash+xml" in ctype or "mpd" in ctype:
                     content = await r.aread()
                     text = content.decode('utf-8', errors='replace')
-                    rewritten = rewrite_dash_manifest(text, url, proxy_base)
+                    rewritten = rewrite_dash_manifest(text, pinned.url, proxy_base, bound_exit)
                     return Response(content=rewritten, media_type="application/dash+xml",
                                     headers={"Access-Control-Allow-Origin": "*", "Cache-Control": MANIFEST_CACHE_CONTROL})
 

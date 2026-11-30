@@ -371,7 +371,7 @@ class TestAnAdvanceNeverBlocksTheSendersSocket:
     def test_the_sender_is_answered_while_the_entry_refreshes(self, monkeypatch):
         import main
 
-        async def slow_refresh(entry, room_id, user_email):
+        async def slow_refresh(entry, room_id, user_email, *, client_country=None):
             await asyncio.sleep(0.5)
             entry["stream_url"] = "https://cdn.test/refreshed.mp4"
             return entry
@@ -554,7 +554,7 @@ class TestAnUnresolvableEntryIsPassedOver:
         on an error; the room moves on instead."""
         import main
 
-        async def refresh(entry, room_id, user_email):
+        async def refresh(entry, room_id, user_email, *, client_country=None):
             if entry["original_url"].endswith("-9"):
                 return entry  # Still a placeholder: it did not resolve.
             entry["stream_url"] = "https://cdn.test/ok.mp4"

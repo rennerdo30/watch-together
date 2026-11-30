@@ -44,7 +44,7 @@ from core.config import (
     YOUTUBE_HISTORY_TRACKING_CACHE_MAX_ENTRIES,
     YOUTUBE_HISTORY_TRACKING_CACHE_TTL_SECONDS,
 )
-from services.egress import egress, ytdlp_proxy_url
+from services.egress import NoExitAvailableError, egress, ytdlp_proxy_url
 from services.resolver import build_ydl_opts
 from services.sponsorblock import youtube_video_id
 from services.user_cookies import cookie_file, get_cookie_header
@@ -68,6 +68,7 @@ CPN_ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_
 class TrackingUrls:
     playback: str
     watchtime: str
+    exit_id: Optional[str] = None
 
 
 def generate_cpn(rng: random.Random = random) -> str:
@@ -135,12 +136,12 @@ def attach_tracking_capture(opts: dict) -> Dict[str, str]:
     return sink
 
 
-def tracking_urls_from_sink(sink: Dict[str, str]) -> Optional[TrackingUrls]:
+def tracking_urls_from_sink(sink: Dict[str, str], exit_id: Optional[str] = None) -> Optional[TrackingUrls]:
     """Turn a populated capture sink into `TrackingUrls`, or None if incomplete."""
     playback, watchtime = sink.get(PLAYBACK_URL_KEY), sink.get(WATCHTIME_URL_KEY)
     if not playback or not watchtime:
         return None
-    return TrackingUrls(playback=playback, watchtime=watchtime)
+    return TrackingUrls(playback=playback, watchtime=watchtime, exit_id=exit_id)
 
 
 async def capture_tracking_urls(original_url: str, cookie_path: str,
@@ -235,12 +236,12 @@ class HistoryReporter:
         self._tracking_cache: "OrderedDict[Tuple[str, str], Tuple[TrackingUrls, float]]" = OrderedDict()
 
     def remember_captured(self, user_email: Optional[str], original_url: str,
-                          sink: Dict[str, str]) -> bool:
+                          sink: Dict[str, str], *, exit_id: Optional[str] = None) -> bool:
         """Store tracking URLs captured during a main resolve for `user_email`."""
         if not user_email or user_email == "Guest":
             return False
         video_id = youtube_video_id(original_url)
-        urls = tracking_urls_from_sink(sink)
+        urls = tracking_urls_from_sink(sink, exit_id)
         if not video_id or urls is None:
             return False
         self._cache_urls(user_email, video_id, urls)
@@ -300,6 +301,7 @@ class HistoryReporter:
         if self._client is None:
             self._client = httpx.AsyncClient(
                 timeout=YOUTUBE_HISTORY_TIMEOUT_SECONDS,
+                trust_env=False,
                 headers={"User-Agent": DEFAULT_USER_AGENT},
                 transport=self._transport,
             )
@@ -529,13 +531,13 @@ class HistoryReporter:
             client = self._http()
             if self._transport is None:
                 client = await egress.http_client_for_url(
-                    url, client, user_email=session.user_email
+                    url, client, exit_id=session.urls.exit_id, user_email=session.user_email
                 )
             response = await client.get(
                 url,
                 headers={"Cookie": cookie_header, "User-Agent": DEFAULT_USER_AGENT},
             )
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, NoExitAvailableError) as exc:
             logger.warning("History: ping failed for %s: %s", session.user_email, exc)
             return
         if response.status_code >= 400:

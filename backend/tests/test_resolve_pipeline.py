@@ -259,7 +259,7 @@ class TestYtDlpCache:
         monkeypatch.setattr(
             main_module.history_reporter,
             "remember_captured",
-            lambda email, url, sink: remembered.append((email, url, dict(sink))) or True,
+            lambda email, url, sink, *, exit_id: remembered.append((email, url, dict(sink), exit_id)) or True,
         )
 
         seen = []
@@ -279,6 +279,7 @@ class TestYtDlpCache:
         assert seen[0].get("mark_watched") is True
         assert CAPTURE_PARAM in seen[0]
         assert len(remembered) == 1 and remembered[0][0] == "a@example.com"
+        assert remembered[0][3] == "direct"
 
         # Non-YouTube sites must not have mark_watched enabled.
         other_url = "https://www.twitch.tv/videos/123456"

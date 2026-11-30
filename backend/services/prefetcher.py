@@ -108,6 +108,7 @@ class PrefetchSession:
             # is validated; the client must not follow them itself.
             self._client = httpx.AsyncClient(
                 follow_redirects=False,
+                trust_env=False,
                 timeout=httpx.Timeout(30.0),
                 limits=httpx.Limits(max_connections=5)
             )

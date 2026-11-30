@@ -216,13 +216,16 @@ false` with `available: true` means the container is not up: add
 
 ## YouTube VPN / Proxy exit pool
 
-YouTube requests (video resolution, playlist previews, DASH manifest probes,
-proxied segments, prewarming, loudness measurement, and watch-history pings)
-route through regional VPN / proxy exits instead of the hosting server's
-direct IP — even when the submitting viewer is in the same country as the
-host. When YouTube geo-blocks a video, the backend automatically fails over to
-the other configured exits (jumping straight to a matching country when YouTube
-reports `availableCountries`).
+Automatic YouTube playback tries the hosting server's connection first.
+When regional exits are available, it checks a small media request before
+selecting the direct route. If the country, connection, or media request
+fails, it resolves again through the regional pool. A country hint from
+YouTube moves a matching exit to the front.
+
+Each resolved stream keeps its route for manifests, fragments, prewarming,
+and loudness measurement. Playlist discovery still uses the configured pool.
+Personal proxies retain priority and honor the member's server fallback
+setting. Set `YOUTUBE_REQUIRE_EXIT=true` to disable direct video playback.
 
 ### Built-in DE & JP WireGuard exits (`--profile vpn`)
 

@@ -34,16 +34,13 @@ class _Body(httpx.AsyncByteStream):
 def upstream(monkeypatch):
     import main
 
-    async def body(client, url, headers):
-        text = MPD if url.endswith(".mpd") else PLAYLIST
-        return httpx.Response(200, text=text)
-
     async def stream(client, url, headers):
-        kind = "application/dash+xml" if "mpd" in url else "application/vnd.apple.mpegurl"
-        return (httpx.Response(200, stream=_Body(PLAYLIST.encode()), headers={"content-type": kind}),
-                SimpleNamespace(hostname="cdn.example.com"))
+        dash = "mpd" in url
+        kind = "application/dash+xml" if dash else "application/vnd.apple.mpegurl"
+        content = MPD if dash else PLAYLIST
+        return (httpx.Response(200, stream=_Body(content.encode()), headers={"content-type": kind}),
+                SimpleNamespace(hostname="cdn.example.com", url=url))
 
-    monkeypatch.setattr(main, "fetch_upstream_body", body)
     monkeypatch.setattr(main, "open_upstream_stream", stream)
     return main
 

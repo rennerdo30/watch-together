@@ -592,9 +592,7 @@ PERSISTENT_LOG_BACKUPS = 3
 SEEK_SOON_AFTER_JOIN_SECONDS = 15
 
 # --- YouTube VPN / Proxy Exit Routing & Per-User BYO Egress -----------------
-# Server-side exits route YouTube extraction and IP-bound media fetches away
-# from the hosting server's direct IP and automatically fail over across
-# regions when YouTube geo-blocks a video.
+# Server-side exits provide regional alternatives to direct YouTube playback.
 YOUTUBE_VPN_ENABLED = _env_flag("YOUTUBE_VPN_ENABLED", False)
 # Optional JSON array of exit objects (authenticated proxies and/or WireGuard
 # sidecars/configs). Overrides the default DE/JP sidecar pool when set.
@@ -602,15 +600,8 @@ YOUTUBE_EXITS_JSON = os.environ.get("YOUTUBE_EXITS", "").strip()
 # Optional path to a JSON file containing the exit array (keeps credentials
 # out of container environment inspection).
 YOUTUBE_EXITS_FILE = os.environ.get("YOUTUBE_EXITS_FILE", "").strip()
-# When true, YouTube requests are refused if no proxy/VPN exit is configured
-# rather than falling back to the hosting server's direct IP. Defaults to on
-# whenever YOUTUBE_VPN_ENABLED or YOUTUBE_EXITS is configured.
-_require_exit_raw = os.environ.get("YOUTUBE_REQUIRE_EXIT", "").strip()
-YOUTUBE_REQUIRE_EXIT = (
-    _require_exit_raw.lower() in ("true", "1", "yes", "on")
-    if _require_exit_raw
-    else bool(YOUTUBE_VPN_ENABLED or YOUTUBE_EXITS_JSON or YOUTUBE_EXITS_FILE)
-)
+# Disable direct YouTube playback when explicitly set.
+YOUTUBE_REQUIRE_EXIT = _env_flag("YOUTUBE_REQUIRE_EXIT", False)
 # Optional shared SOCKS5 auth credentials for the built-in wg-exit-de / wg-exit-jp
 # sidecars when auto-wired via YOUTUBE_VPN_ENABLED=true.
 WG_EXIT_PROXY_USER = os.environ.get("WG_EXIT_PROXY_USER", "").strip()
