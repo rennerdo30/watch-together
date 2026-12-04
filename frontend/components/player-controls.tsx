@@ -21,7 +21,7 @@ import { storyboardFrame, type Storyboard } from '@/lib/storyboard';
 import { HOVER_PREWARM_DELAY_MS } from '@/lib/constants';
 import type { ShakaAudioTrack } from './player/hooks';
 import { PlayerSettingsMenu } from './player-settings-menu';
-import { PlayerBufferTimeline, type PlayerBufferSource } from './player-buffer-timeline';
+import { SeekTrack, type PlayerBufferSource } from './seek-track';
 
 
 /** Every button in the control bar: one size, one hover, icons at 20 px. */
@@ -270,11 +270,19 @@ export function PlayerControls({
                                 </div>
                             );
                         })()}
-                        {/* Track Background */}
-                        <div className="absolute left-0 right-0 top-1.5 h-1 -translate-y-1/2 rounded-full bg-white/20 overflow-hidden transition-[height] duration-150 group-hover/progress:h-1.5">
+                        {/* One track: buffers ahead, then progress, segments and notches over them */}
+                        <SeekTrack
+                            key={JSON.stringify([bufferSource.sourceKey, bufferSource.videoTrackId, bufferSource.audioTrackId])}
+                            {...bufferSource}
+                            currentTime={currentTime}
+                            timelineStart={seekableForDVR?.start ?? 0}
+                            duration={displayDuration}
+                            active={visible && displayDuration > 0}
+                        >
                             {/* Progress Fill */}
                             <div
-                                className="h-full bg-[color:var(--accent-primary)] rounded-full transition-all duration-100"
+                                data-testid="seek-progress"
+                                className="absolute inset-y-0 left-0 bg-[color:var(--accent-primary)] rounded-full transition-all duration-100"
                                 style={{ width: `${progress}%` }}
                             />
                             {/* SponsorBlock segments, in the category colours viewers know from the extension */}
@@ -322,21 +330,12 @@ export function PlayerControls({
                                     />
                                 );
                             })}
-                        </div>
+                        </SeekTrack>
                         {/* Scrubber Handle */}
                         <div
                             className="absolute top-1.5 -translate-y-1/2 w-3 h-3 bg-white rounded-full shadow-lg opacity-0 group-hover/progress:opacity-100 transition-opacity pointer-events-none"
                             style={{ left: `calc(${progress}% - 6px)` }}
                         />
-                        {visible && displayDuration > 0 && (
-                            <PlayerBufferTimeline
-                                key={JSON.stringify([bufferSource.sourceKey, bufferSource.videoTrackId, bufferSource.audioTrackId])}
-                                {...bufferSource}
-                                currentTime={currentTime}
-                                timelineStart={seekableForDVR?.start ?? 0}
-                                duration={displayDuration}
-                            />
-                        )}
                         {/* Hidden Range Input */}
                         <input
                             type="range"

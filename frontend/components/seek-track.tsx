@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { getPlaybackBufferStatus, type PlaybackBufferStatus } from '@/lib/api';
 import { PLAYER_STATS_REFRESH_MS } from '@/lib/constants';
 
@@ -14,10 +14,14 @@ export interface PlayerBufferSource {
     audioTrackId: string | null;
 }
 
-interface PlayerBufferTimelineProps extends PlayerBufferSource {
+interface SeekTrackProps extends PlayerBufferSource {
     currentTime: number;
     timelineStart: number;
     duration: number;
+    /** Measure the buffers only while someone can see them. */
+    active: boolean;
+    /** What is drawn over the buffers: progress, segments, chapter notches. */
+    children: ReactNode;
 }
 
 interface BufferedRange {
@@ -25,14 +29,27 @@ interface BufferedRange {
     end: number;
 }
 
-export function PlayerBufferTimeline({
-    media, manifestUrl, videoTrackId, audioTrackId, currentTime, timelineStart, duration,
-}: PlayerBufferTimelineProps) {
+/** Seconds ahead, short enough to read at a glance: "12.3 s", "3m 14s". */
+function formatAhead(seconds: number): string {
+    if (seconds < 60) return `${seconds.toFixed(1)} s`;
+    const whole = Math.floor(seconds);
+    return `${Math.floor(whole / 60)}m ${(whole % 60).toString().padStart(2, '0')}s`;
+}
+
+/**
+ * The seek bar's one track. Under the progress fill it layers what is ready
+ * ahead of the playhead: brighter for what the browser holds, dimmer for what
+ * the server holds beyond it, the way YouTube shows its buffer. The numbers
+ * show only while the pointer or focus is on the seek bar.
+ */
+export function SeekTrack({
+    media, manifestUrl, videoTrackId, audioTrackId, currentTime, timelineStart, duration, active, children,
+}: SeekTrackProps) {
     const [clientRanges, setClientRanges] = useState<BufferedRange[]>([]);
     const [server, setServer] = useState<(PlaybackBufferStatus & { position: number }) | null>(null);
 
     useEffect(() => {
-        if (!media) return;
+        if (!media || !active) return;
         const update = () => {
             const { buffered } = media;
             const ranges: BufferedRange[] = [];
@@ -54,10 +71,10 @@ export function PlayerBufferTimeline({
             media.removeEventListener('seeked', update);
             media.removeEventListener('emptied', update);
         };
-    }, [media]);
+    }, [media, active]);
 
     useEffect(() => {
-        if (!media || !manifestUrl || !videoTrackId || !audioTrackId) return;
+        if (!media || !active || !manifestUrl || !videoTrackId || !audioTrackId) return;
         let running: AbortController | null = null;
         const update = async () => {
             running?.abort();
@@ -86,12 +103,12 @@ export function PlayerBufferTimeline({
             window.clearInterval(timer);
             media.removeEventListener('seeking', seek);
         };
-    }, [media, manifestUrl, videoTrackId, audioTrackId]);
+    }, [media, active, manifestUrl, videoTrackId, audioTrackId]);
 
     const rangeOnTimeline = (start: number, end: number) => {
         const first = Math.max(0, start - timelineStart);
         const last = Math.min(duration, end - timelineStart);
-        if (!Number.isFinite(duration) || last <= first) return null;
+        if (!Number.isFinite(duration) || duration <= 0 || last <= first) return null;
         const seconds = last - first;
         return { seconds, style: { left: `${100 * first / duration}%`, width: `${100 * seconds / duration}%` } };
     };
@@ -103,28 +120,47 @@ export function PlayerBufferTimeline({
         ? rangeOnTimeline(Math.max(currentTime, server.position), server.position + server.seconds)
         : null;
     let serverLabel = '—';
-    if (!manifestUrl || server?.seconds === null) serverLabel = 'unavailable';
-    else if (server) serverLabel = `${(serverAhead?.seconds ?? 0).toFixed(1)} s`;
+    if (server?.seconds === null) serverLabel = 'unavailable';
+    else if (server) serverLabel = formatAhead(serverAhead?.seconds ?? 0);
 
     return (
         <>
-            <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-3 h-0.5 overflow-hidden rounded-full bg-white/10">
-                {clientAhead && <span data-testid="client-buffer-range" className="absolute h-full rounded-full bg-white/80" style={clientAhead.style} />}
+            <div
+                data-testid="seek-track"
+                className="pointer-events-none absolute left-0 right-0 top-1.5 h-1 -translate-y-1/2 overflow-hidden rounded-full bg-white/15 transition-[height] duration-150 group-hover/progress:h-1.5"
+            >
+                {/* Server first: it usually runs further, and the browser's own buffer sits brighter over it. */}
+                {serverAhead && (
+                    <span
+                        data-testid="server-buffer-range"
+                        className="absolute inset-y-0 bg-white/20 transition-[left,width] duration-100"
+                        style={serverAhead.style}
+                    />
+                )}
+                {clientAhead && (
+                    <span
+                        data-testid="client-buffer-range"
+                        className="absolute inset-y-0 bg-white/45 transition-[left,width] duration-100"
+                        style={clientAhead.style}
+                    />
+                )}
+                {children}
             </div>
-            {manifestUrl && (
-                <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-4 h-0.5 overflow-hidden rounded-full bg-sky-300/15">
-                    {serverAhead && <span data-testid="server-buffer-range" className="absolute h-full rounded-full bg-sky-300" style={serverAhead.style} />}
-                </div>
-            )}
-            <div className="pointer-events-none absolute right-0 top-full flex gap-3 whitespace-nowrap text-2xs tabular-nums text-white/80">
-                <span data-testid="timeline-client-buffer" className="inline-flex items-center gap-1">
-                    <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-white/80" />
-                    Client {(clientAhead?.seconds ?? 0).toFixed(1)} s
+            <div
+                data-testid="buffer-readout"
+                className="pointer-events-none invisible absolute right-0 top-full flex gap-3 whitespace-nowrap text-2xs tabular-nums text-white/70 opacity-0 transition-[opacity,visibility] duration-150 group-hover/progress:visible group-hover/progress:opacity-100 group-focus-within/progress:visible group-focus-within/progress:opacity-100"
+            >
+                <span data-testid="timeline-client-buffer" className="inline-flex items-center gap-1.5">
+                    {/* Each swatch is the shade its layer makes over the track. */}
+                    <span aria-hidden="true" className="h-1 w-2.5 rounded-full bg-white/60" />
+                    Client {formatAhead(clientAhead?.seconds ?? 0)}
                 </span>
-                <span data-testid="timeline-server-buffer" className="inline-flex items-center gap-1">
-                    <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-sky-300" />
-                    Server {serverLabel}
-                </span>
+                {manifestUrl && (
+                    <span data-testid="timeline-server-buffer" className="inline-flex items-center gap-1.5">
+                        <span aria-hidden="true" className="h-1 w-2.5 rounded-full bg-white/30" />
+                        Server {serverLabel}
+                    </span>
+                )}
             </div>
         </>
     );

@@ -35,13 +35,36 @@ test('the seek bar measures both buffers forward from the playhead', async ({ pa
 
     const clientRange = page.getByTestId('client-buffer-range');
     await expect(clientRange).toHaveCount(1);
+    const serverRange = page.getByTestId('server-buffer-range');
+    await expect(serverRange).toHaveCount(1);
+
+    // One track, not three stacked lines: both buffers are layers inside the
+    // seek track, under the progress, the server's beneath the browser's.
+    const track = page.getByTestId('seek-track');
+    await expect(track).toHaveCount(1);
+    const layers = await track.evaluate((element) => [...element.children]
+        .map((child) => child.getAttribute('data-testid'))
+        .filter((id): id is string => id !== null));
+    expect(layers.slice(0, 3)).toEqual(['server-buffer-range', 'client-buffer-range', 'seek-progress']);
+    const trackBox = (await track.boundingBox())!;
+    for (const range of [clientRange, serverRange]) {
+        const box = (await range.boundingBox())!;
+        expect(box.y).toBeCloseTo(trackBox.y, 0);
+        expect(box.height).toBeCloseTo(trackBox.height, 0);
+    }
+
+    // The numbers stay out of the picture until the seek bar is hovered.
+    const readout = page.getByTestId('buffer-readout');
+    await page.mouse.move(0, 0);
+    await expect(readout).toBeHidden();
+    await track.hover({ force: true });
+    await expect(readout).toBeVisible();
     const duration = Number(await page.getByRole('slider', { name: 'Seek' }).getAttribute('max'));
     const measure = (range: HTMLElement) => [parseFloat(range.style.left), parseFloat(range.style.width)];
     const [clientLeft, clientWidth] = await clientRange.evaluate(measure);
     expect(clientLeft).toBeCloseTo(250 / duration);
     expect(clientWidth).toBeCloseTo(125 / duration);
 
-    const serverRange = page.getByTestId('server-buffer-range');
     const [left, width] = await serverRange.evaluate(measure);
     expect(left).toBeCloseTo(250 / duration);
     expect(width).toBeCloseTo(325 / duration);

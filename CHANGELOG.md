@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### One seek bar, with the buffer inside it
+
+- The client and server buffers were two extra hairlines stacked under the
+  seek bar, with a "Client … s / Server … s" caption always on screen. They
+  are now layers of the seek bar itself, under the progress, as on YouTube:
+  brighter for what the browser has loaded, dimmer for what the server holds
+  beyond it. The figures (now "3m 14s" past a minute) appear only while the
+  pointer or keyboard focus is on the seek bar, and the server figure is left
+  out for sources it does not apply to. Buffers are measured only while the
+  controls are showing.
+
 ### Videos start in a room left in a background tab
 
 - Chrome holds back every start, muted or not, in a hidden tab that has not
