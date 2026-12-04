@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Dependencies refreshed
+
+- Frontend: Next.js 16.5.0 (clears the advisory the dev server warned
+  about), Shaka Player 5.3.7, lucide-react 1.87.0, Tailwind 4.3.5,
+  tailwind-merge 3.7.3, ESLint 10.16.0, Playwright 1.65.2; `npm audit` is
+  clean. TypeScript stays at 6.0.3 (typescript-eslint 8.74 supports only
+  `<6.1`) and WebSR at 0.0.16 (0.1.1 no longer ships the TypeScript source
+  or the model weights the upscaling build bundles).
+- Backend: FastAPI 0.165.1, Pydantic 2.14.4, Uvicorn 0.55.0, httpx 0.29.0,
+  websockets 17.4, anyio 4.16.0, pytest-asyncio 1.5.0.
+- Images: Python 3.15.2, Node 26.14.0, nginx 1.30.8 (stable line), Alpine
+  3.25.0 for the WireGuard exit. Docs: Astro 7.4.14, Starlight 0.43.2.
+
 ### One seek bar, with the buffer inside it
 
 - The client and server buffers were two extra hairlines stacked under the
