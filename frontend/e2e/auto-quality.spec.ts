@@ -38,7 +38,7 @@ test('the Shaka build still exposes what the latency correction reads', () => {
   // or stops exporting the manager it extends. Pin all three on the bundle
   // the player actually loads.
   const bundle = readFileSync(
-    path.resolve(__dirname, '../node_modules/shaka-player/dist/shaka-player.compiled.js'),
+    path.resolve(import.meta.dirname, '../node_modules/shaka-player/dist/shaka-player.compiled.js'),
     'utf8',
   );
   expect(bundle).toMatch(/\.packetNumber=[\w$]+[,;)]/);
@@ -53,7 +53,7 @@ test('the Shaka build still honours the switching and prefetch keys set here', (
   // segments fetched strictly one at a time, and every response under 20 ms
   // discarded as a browser cache hit.
   const bundle = readFileSync(
-    path.resolve(__dirname, '../node_modules/shaka-player/dist/shaka-player.compiled.js'),
+    path.resolve(import.meta.dirname, '../node_modules/shaka-player/dist/shaka-player.compiled.js'),
     'utf8',
   );
   for (const key of ['clearBufferSwitch', 'safeMarginSwitch', 'segmentPrefetchLimit', 'cacheLoadThreshold']) {

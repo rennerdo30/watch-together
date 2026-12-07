@@ -123,7 +123,7 @@ CI runs these, plus checks on the browser extension and the documentation site.
               ┌─────────────────┼──────────────────┐
          /api, /api/proxy     /ws/*               /*
               └────────┬────────┘                  │
-        FastAPI (one worker)                  Next.js app
+        FastAPI (one worker)                  Vite + React SPA (Nginx)
    yt-dlp resolve → DASH manifest        React 19, Shaka / hls.js,
    SSRF-safe proxy + span cache          one <video> per player
    rooms, queue, heartbeat sync
@@ -171,7 +171,7 @@ Read the [extension privacy policy](PRIVACY.md) before connecting.
 | | |
 |---|---|
 | `backend/` | FastAPI app: resolver, manifests, proxy, rooms, cookie store, `pytest` suite |
-| `frontend/` | Next.js app: the room, the player and its hooks ([frontend/README.md](frontend/README.md)) |
+| `frontend/` | Vite + React SPA: the room, the player and its hooks ([frontend/README.md](frontend/README.md)) |
 | `extension/` | The Cookie Sync browser extension |
 | `deploy/` | Production compose file, scripts and the [operations guide](deploy/README.md) |
 | `docs/` | The website and documentation (Astro + Starlight) |
@@ -183,7 +183,7 @@ Read the [extension privacy policy](PRIVACY.md) before connecting.
 - [Changelog](CHANGELOG.md) and [known issues](ISSUES.md)
 - [Report an issue](https://github.com/rennerdo30/watch-together/issues)
 
-Built with Next.js 16, React 19, TailwindCSS 4, FastAPI, yt-dlp, Shaka Player
+Built with Vite 8, React 19, TailwindCSS 4, FastAPI, yt-dlp, Shaka Player
 and hls.js.
 
 ## License

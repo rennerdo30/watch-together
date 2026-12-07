@@ -18,7 +18,7 @@ async function openPlayer(page: Page, label: string) {
 
 test('off loads no assets and unsupported browsers retain original playback', async ({ page }) => {
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { value: undefined }));
-  const assets: string[] = []; page.on('request', r => { if (r.url().includes('/framegen/')) assets.push(r.url()); });
+  const assets: string[] = []; page.on('request', r => { if (new URL(r.url()).pathname.startsWith('/framegen/')) assets.push(r.url()); });
   const { video, manifests, select, status, layer } = await openPlayer(page, 'unsupported');
   const baseline = manifests.length;
   expect(assets).toEqual([]);

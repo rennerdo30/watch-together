@@ -1,5 +1,3 @@
-'use client';
-
 import { useEffect, useState, type ReactNode } from 'react';
 import { getPlaybackBufferStatus, type PlaybackBufferStatus } from '@/lib/api';
 import { PLAYER_STATS_REFRESH_MS } from '@/lib/constants';

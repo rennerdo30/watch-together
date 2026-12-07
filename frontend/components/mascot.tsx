@@ -1,5 +1,3 @@
-'use client';
-
 import { useEffect, useId, useRef, type RefObject } from 'react';
 import { cn } from '@/lib/utils';
 

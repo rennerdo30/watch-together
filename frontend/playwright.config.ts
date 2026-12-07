@@ -4,7 +4,7 @@ import { defineConfig, devices } from '@playwright/test';
  * End-to-end configuration.
  *
  * Both servers are started here so the suite runs with one command. The
- * frontend talks to the backend directly via NEXT_PUBLIC_BACKEND_ORIGIN
+ * frontend talks to the backend directly via VITE_BACKEND_ORIGIN
  * rather than through nginx, and identities come from the development
  * mode `?user=` query parameter.
  */
@@ -72,15 +72,15 @@ export default defineConfig({
       },
     },
     {
-      // The dev server is used deliberately: NEXT_PUBLIC_* values are
-      // inlined when the app compiles, so a pre-built bundle would ignore
-      // the backend origin set here.
+      // The dev server is used deliberately: VITE_* values are inlined
+      // when the app compiles, so a pre-built bundle would ignore the
+      // backend origin set here.
       command: `npm run dev -- --port ${FRONTEND_PORT}`,
       url: `http://localhost:${FRONTEND_PORT}`,
       reuseExistingServer: !process.env.CI,
       timeout: 180_000,
       env: {
-        NEXT_PUBLIC_BACKEND_ORIGIN: BACKEND_ORIGIN,
+        VITE_BACKEND_ORIGIN: BACKEND_ORIGIN,
       },
     },
   ],

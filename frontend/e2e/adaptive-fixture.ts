@@ -10,8 +10,8 @@ import path from 'node:path';
  * on real fragmented MP4s.
  */
 
-const FIXTURES = path.resolve(__dirname, '../../backend/tests/fixtures');
-const BACKEND_DIR = path.resolve(__dirname, '../../backend');
+const FIXTURES = path.resolve(import.meta.dirname, '../../backend/tests/fixtures');
+const BACKEND_DIR = path.resolve(import.meta.dirname, '../../backend');
 const PYTHON = process.env.PYTHON_BIN ?? (process.env.CI ? 'python' : '../venv/bin/python');
 
 export const FIXTURE_VIDEO_URL = 'https://cdn.test/fixtures/video.mp4';

@@ -1,5 +1,3 @@
-'use client';
-
 /**
  * Watching a member's screen, as it is relayed by the server.
  *

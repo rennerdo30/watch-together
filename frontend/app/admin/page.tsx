@@ -1,7 +1,5 @@
-"use client";
-
 import React, { useCallback, useEffect, useState } from 'react';
-import Link from 'next/link';
+import { Link } from 'react-router';
 import {
   Activity,
   Database,
@@ -237,7 +235,7 @@ export default function AdminPage() {
           verified identity is not on the list.
         </p>
         <Link
-          href="/"
+          to="/"
           className="rounded-lg border border-white/10 px-4 py-2 text-sm text-neutral-300 hover:bg-white/10 hover:text-white"
         >
           Back to {APP_NAME}
@@ -323,7 +321,7 @@ export default function AdminPage() {
                   {overview.rooms.map((room) => (
                     <tr key={room.id}>
                       <td className="py-2 pr-4">
-                        <Link href={`/room/${room.id}`} className="font-medium hover:underline">
+                        <Link to={`/room/${room.id}`} className="font-medium hover:underline">
                           {room.name || room.id}
                         </Link>
                         {room.name && <span className="ml-2 text-xs text-neutral-500">{room.id}</span>}

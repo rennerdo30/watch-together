@@ -147,8 +147,8 @@ services:
     deploy:
       resources:
         limits:
-          memory: 1G
-          cpus: '1.0'
+          memory: 128M
+          cpus: '0.25'
 
   nginx:
     image: nginx:1.30.8-alpine

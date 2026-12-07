@@ -23,7 +23,7 @@ import { RetryBudget } from '../lib/retry-budget';
  * gave back, so the fourth hiccup of the evening was "Playback failed".
  */
 
-const FIXTURE = path.resolve(__dirname, 'fixtures/live-vp9');
+const FIXTURE = path.resolve(import.meta.dirname, 'fixtures/live-vp9');
 const INIT = readFileSync(path.join(FIXTURE, 'init.mp4'));
 const SEGMENT = readFileSync(path.join(FIXTURE, 'segment.m4s'));
 const SEGMENT_SECONDS = 2;
@@ -308,7 +308,7 @@ test('the room heartbeat leaves hls.js catching up and undoes only position-sync
   // browser cannot hold one in place for a heartbeat: the call site is
   // pinned in the source. The live branch of the heartbeat handler resets
   // the rate only behind isLiveCatchUpRate, and nowhere unconditionally.
-  const source = readFileSync(path.resolve(__dirname, '../app/room/[id]/page.tsx'), 'utf8');
+  const source = readFileSync(path.resolve(import.meta.dirname, '../app/room/[id]/page.tsx'), 'utf8');
   const heartbeat = source.slice(source.indexOf("case 'heartbeat':"));
   const liveBranch = heartbeat.slice(heartbeat.indexOf('if (videoDataRef.current?.is_live)'), heartbeat.indexOf('} else if'));
   expect(liveBranch).toMatch(/if \(liveVideo && !isLiveCatchUpRate\(liveVideo\.playbackRate\)\) liveVideo\.playbackRate = 1(\.0)?;/);

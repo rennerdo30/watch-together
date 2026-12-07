@@ -1,6 +1,5 @@
 node_modules
-.next
-out
+dist
 build
 .git
 *.log
@@ -8,3 +7,5 @@ build
 .env.development.local
 .env.test.local
 .env.production.local
+test-results
+playwright-report

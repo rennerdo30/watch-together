@@ -3,7 +3,7 @@ import path from 'node:path';
 
 import type { Page } from '@playwright/test';
 
-const REPO_ROOT = path.resolve(__dirname, '../..');
+const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 const EXTENSION = path.join(REPO_ROOT, 'extension');
 
 export type FetchRule = {
@@ -222,7 +222,7 @@ export async function loadExtensionPage(
   const document = html
     .replace(/<link[^>]+href="([^"]+\.css)"[^>]*>/g, (_, href: string) => `<style>${inlineCss(href)}</style>`)
     .replace(/<script[^>]+src="[^"]+"[^>]*><\/script>/,
-      `<script>${chromeSetup}<\/script><script>${script.replace(/<\/script>/gi, '<\\/script>')}<\/script>`);
+      `<script>${chromeSetup}</script><script>${script.replace(/<\/script>/gi, '<\\/script>')}</script>`);
 
   await page.goto(`data:text/html;charset=utf-8,${encodeURIComponent(document)}`);
 }

@@ -1,5 +1,3 @@
-'use client';
-
 import { useEffect, useRef, useState } from 'react';
 import { useLocalStorageState } from '@/lib/hooks/useLocalStorageState';
 import { parseUpscaleMode, type UpscaleMode } from '@/lib/upscaling/policy';

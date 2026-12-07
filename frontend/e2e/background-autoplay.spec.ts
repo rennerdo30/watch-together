@@ -24,7 +24,7 @@ import path from 'node:path';
  * decode H.264 through MSE.
  */
 
-const FIXTURE = path.resolve(__dirname, 'fixtures/live-vp9');
+const FIXTURE = path.resolve(import.meta.dirname, 'fixtures/live-vp9');
 const INIT = readFileSync(path.join(FIXTURE, 'init.mp4'));
 const SEGMENT = readFileSync(path.join(FIXTURE, 'segment.m4s'));
 const SEGMENT_SECONDS = 2;

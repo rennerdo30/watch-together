@@ -1,5 +1,3 @@
-'use client';
-
 import { reportClientError } from '@/lib/client-errors';
 import React, { Component, ReactNode } from 'react';
 

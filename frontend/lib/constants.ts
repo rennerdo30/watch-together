@@ -50,11 +50,11 @@ export const COPY_FEEDBACK_DURATION_MS = 2000;
  * Origin the browser should call for API and WebSocket requests.
  *
  * Empty by default, which keeps requests relative so the nginx reverse
- * proxy routes them in production. Set NEXT_PUBLIC_BACKEND_ORIGIN (for
+ * proxy routes them in production. Set VITE_BACKEND_ORIGIN (for
  * example `http://localhost:8000`) to talk to the backend directly when
  * running the frontend and backend separately without nginx.
  */
-export const BACKEND_ORIGIN = process.env.NEXT_PUBLIC_BACKEND_ORIGIN ?? '';
+export const BACKEND_ORIGIN = import.meta.env?.VITE_BACKEND_ORIGIN ?? '';
 
 /**
  * Seconds of media the player buffers ahead of, and keeps behind, the

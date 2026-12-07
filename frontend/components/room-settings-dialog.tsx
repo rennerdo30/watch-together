@@ -1,5 +1,3 @@
-'use client';
-
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Check, Copy, Download, ExternalLink, Globe, Home, Lock, Palette, Shield, Trash2, Upload, UserRound, X } from 'lucide-react';
 import toast from 'react-hot-toast';

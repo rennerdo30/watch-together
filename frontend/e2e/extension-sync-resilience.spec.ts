@@ -161,7 +161,7 @@ test('a newer build on the instance badges the icon and offers the download', as
 });
 
 test('the same build on the instance offers nothing', async ({ page }) => {
-  const version = JSON.parse(readFileSync(path.join(__dirname, '../../extension/manifest.json'), 'utf8')).version;
+  const version = JSON.parse(readFileSync(path.join(import.meta.dirname, '../../extension/manifest.json'), 'utf8')).version;
   await loadBackground(page, {
     local: { activeConnection: CONNECTION, availableUpdate: { version: '0.0.1', downloadUrl: 'x' } },
     fetchRules: [

@@ -1,5 +1,3 @@
-'use client';
-
 import { useState } from 'react';
 import { ExternalLink, Link2, RotateCw } from 'lucide-react';
 import type { ResolveResponse } from '@/lib/api';

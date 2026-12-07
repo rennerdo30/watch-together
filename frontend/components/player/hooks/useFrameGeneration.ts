@@ -1,4 +1,3 @@
-'use client';
 import { useEffect, useRef, useState } from 'react';
 import { useLocalStorageState } from '@/lib/hooks/useLocalStorageState';
 import { parseFramegenMode, type FramegenMode } from '@/lib/framegen/policy';

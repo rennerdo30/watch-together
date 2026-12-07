@@ -100,7 +100,7 @@ const inFlight = new Set<string>();
  */
 export async function fetchJumpDestination(originalUrl: string, seconds: number,
     height: number, codec: string | undefined): Promise<number> {
-    let described: JumpSpan[] = [];
+    let described: JumpSpan[];
     try {
         const response = await fetch(segmentSpansUrl(originalUrl, seconds, height, codec), { cache: 'no-store' });
         if (!response.ok) return 0;

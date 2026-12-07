@@ -1,14 +1,15 @@
 # Watch Together — frontend
 
-Next.js 16 (App Router) client for Watch Together. It renders the landing page,
-the synchronized room, and the custom HLS/DASH player, and talks to the FastAPI
-backend over `/api/*` (REST) and `/ws/<room>` (WebSocket).
+Vite 8 + React 19 SPA for Watch Together (served statically by Nginx in
+production). It renders the landing page, the synchronized room, and the custom
+HLS/DASH player, and talks to the FastAPI backend over `/api/*` (REST) and
+`/ws/<room>` (WebSocket).
 
 See the [repository README](../README.md) for the full stack and Docker setup.
 
 ## Requirements
 
-- Node.js 20 or newer (the container image builds on `node:25-alpine`)
+- Node.js 20 or newer (the container image builds on `node:26.14.0-alpine` and serves static files with `nginx:1.30.8-alpine`)
 - A running backend, or the nginx proxy from `docker-compose.yml`, so that
   `/api/*` and `/ws/*` resolve
 
@@ -17,21 +18,24 @@ See the [repository README](../README.md) for the full stack and Docker setup.
 | Command | What it does |
 |---------|--------------|
 | `npm ci` | Install exactly the versions in `package-lock.json` |
-| `npm run dev` | Start the dev server on http://localhost:3000 |
-| `npm run build` | Production build (`output: "standalone"`) |
-| `npm start` | Serve a build — for the standalone output use `node .next/standalone/server.js` |
+| `npm run dev` | Start the Vite dev server on http://localhost:3000 (proxies `/api` and `/ws` to `localhost:8000`) |
+| `npm run build` | Type-check and emit the static bundle into `dist/` |
+| `npm run preview` | Preview the production `dist/` bundle locally |
 | `npm run lint` | ESLint (flat config in `eslint.config.mjs`) |
 | `npx tsc --noEmit` | Type-check without emitting |
 
-The browser calls relative URLs, so run the dev server behind the nginx service
-from `docker-compose.yml`, or set `BACKEND_URL` for server-side calls.
+The browser calls relative URLs; `vite.config.ts` proxies `/api/*` and `/ws/*`
+to `http://localhost:8000` during local dev, or you can set
+`VITE_BACKEND_ORIGIN` to talk to a backend directly without a reverse proxy.
 
 ## Layout
 
 ```
+index.html            HTML shell (theme bootstrap scripts injected by vite.config.ts)
 app/
-  layout.tsx          Root layout; inlines the colour-scheme bootstrap script
+  main.tsx            SPA entrypoint, self-hosted fonts, React Router routes
   page.tsx            Landing page: create a room, browse active rooms
+  admin/page.tsx      Admin dashboard
   globals.css         Design tokens, light/dark schemes, base styles
   room/[id]/page.tsx  Room shell: WebSocket sync, queue, audience, settings
 components/
@@ -54,8 +58,8 @@ Tailwind CSS v4 is configured entirely in `app/globals.css` — there is no
 `tailwind.config`. Two independent axes control the look:
 
 - **Colour scheme** (light / dark / system). Stored under `wt_color_mode` and
-  applied as `data-theme` on `<html>` by a blocking inline script in
-  `app/layout.tsx`, so the right scheme is painted on the first frame. Tailwind
+  applied as `data-theme` on `<html>` by a blocking inline script injected into
+  `index.html` by `vite.config.ts`, so the right scheme is painted on the first frame. Tailwind
   v4 compiles colour utilities to `var(--color-*)` lookups, so the scheme is
   switched by re-pointing those variables instead of annotating class names.
   Surfaces that stay dark in every scheme — the video stage, the player chrome,

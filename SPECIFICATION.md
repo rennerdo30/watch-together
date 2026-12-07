@@ -35,7 +35,7 @@ Watch Together is a real-time collaborative video synchronization platform enabl
 └───────────┼───────────────────┼───────────────────────┼─────────────────────┘
             │                   │                       │
 ┌───────────▼───────────────────▼───────────┐  ┌───────▼─────────────────────┐
-│              FastAPI Backend               │  │     Next.js Frontend        │
+│              FastAPI Backend               │  │    Static Vite/React SPA    │
 │  ┌─────────────────────────────────────┐  │  │  ┌───────────────────────┐  │
 │  │          connection_manager.py       │  │  │  │     App Router        │  │
 │  │  • WebSocket room management         │  │  │  │  • SSR pages          │  │
@@ -61,7 +61,7 @@ Watch Together is a real-time collaborative video synchronization platform enabl
 
 ```yaml
 services:
-  frontend:     # Next.js 16 + React 19 (internal port 3000, not exposed)
+  frontend:     # Static Vite 8 + React 19 SPA on Nginx (internal port 3000, not exposed)
   backend:      # FastAPI + yt-dlp (internal port 8000, not exposed)
     volumes:
       - ./data:/app/data
@@ -220,7 +220,7 @@ The video proxy handles CORS bypass and implements multi-tier caching.
 
 | Component | Technology | Purpose |
 |-----------|------------|---------|
-| Framework | Next.js 16 | App Router, SSR |
+| Framework | Vite 8 + React Router 8 | Static SPA served by Nginx |
 | UI Library | React 19 | Components, hooks |
 | Styling | TailwindCSS 4 | Utility-first CSS |
 | Player | hls.js | HLS streaming |

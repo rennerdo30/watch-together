@@ -8,7 +8,7 @@ import { openPlayerSettings } from './player-settings';
 
 /** The fragmented-MP4 fixture, split into its init segment and its media. */
 function fmp4Fixture() {
-  const bytes = readFileSync(path.resolve(__dirname, '../../backend/tests/fixtures/video.mp4'));
+  const bytes = readFileSync(path.resolve(import.meta.dirname, '../../backend/tests/fixtures/video.mp4'));
   let initEnd = 0;
   while (initEnd < bytes.length && bytes.toString('ascii', initEnd + 4, initEnd + 8) !== 'moof') {
     initEnd += bytes.readUInt32BE(initEnd);

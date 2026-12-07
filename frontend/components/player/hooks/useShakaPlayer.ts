@@ -1,5 +1,3 @@
-'use client';
-
 import { reportPlayerError } from '@/lib/client-errors';
 
 import { useRef, useEffect, useCallback, useState } from 'react';

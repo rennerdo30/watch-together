@@ -1,5 +1,3 @@
-'use client';
-
 import { useCallback, useEffect, useMemo } from 'react';
 import {
     CUSTOM_THEME_ID, CUSTOM_THEME_STORAGE_KEY, DEFAULT_THEME, THEME_STORAGE_KEY,

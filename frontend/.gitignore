@@ -1,23 +1,13 @@
-# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
-
 # dependencies
 /node_modules
 /.pnp
 .pnp.*
-.yarn/*
-!.yarn/patches
-!.yarn/plugins
-!.yarn/releases
-!.yarn/versions
 
 # testing
 /coverage
 
-# next.js
-/.next/
-/out/
-
 # production
+/dist
 /build
 
 # misc
@@ -33,12 +23,8 @@ yarn-error.log*
 # env files (can opt-in for committing if needed)
 .env*
 
-# vercel
-.vercel
-
 # typescript
 *.tsbuildinfo
-next-env.d.ts
 
 # playwright
 /test-results/
@@ -46,8 +32,7 @@ next-env.d.ts
 /blob-report/
 /playwright/.cache/
 
-# Generated local frame interpolation assets
+# Generated local upscaling, frame interpolation, and audio assets
+/public/upscaling/
 /public/framegen/
-
-# Generated local audio processing
 /public/audio/

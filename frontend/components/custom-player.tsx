@@ -1,5 +1,3 @@
-'use client';
-
 import { useRef, useEffect, useState, useCallback } from 'react';
 import { cn } from '@/lib/utils';
 
@@ -210,8 +208,6 @@ export function CustomPlayer({
     syncThreshold,
     onSyncThresholdChange,
     streamType,
-    videoUrl,
-    audioUrl,
     manifestUrl,
     originalUrl,
     availableQualities,

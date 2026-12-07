@@ -48,7 +48,7 @@ message.
 - **Caching:** In-memory LRU cache + disk caching for segments
 
 ### Frontend (TypeScript/React)
-- **Framework:** Next.js 16 with App Router
+- **Framework:** Vite 8 + React Router 8 (static SPA served by Nginx)
 - **React:** 19.x
 - **Styling:** TailwindCSS 4
 - **Video:** hls.js for HLS/DASH streaming
@@ -85,7 +85,7 @@ backend/
 └── tests/                    # pytest suite (200+ tests)
 
 frontend/
-├── app/                      # Next.js app router pages
+├── app/                      # SPA entry and route pages (/, /admin, /room/:id)
 ├── components/
 │   ├── custom-player.tsx     # Main video player (MSE for DASH, hls.js for HLS)
 │   ├── player-controls.tsx   # Playback controls UI

@@ -35,7 +35,7 @@ async function openVideo(page: Page, label: string, disableWebGPU = false) {
 
 test('off loads no models; spatial enhancement toggles and seeks without rebuilding media', async ({ page }) => {
   const assetRequests: string[] = [];
-  page.on('request', req => { if (req.url().includes('/upscaling/')) assetRequests.push(req.url()); });
+  page.on('request', req => { if (new URL(req.url()).pathname.startsWith('/upscaling/')) assetRequests.push(req.url()); });
   const { video, requests, select, status, layer } = await openVideo(page, 'spatial', true);
   expect(assetRequests).toEqual([]);
   const baseline = requests.length;

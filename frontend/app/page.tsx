@@ -1,8 +1,5 @@
-"use client";
-
 import React, { useCallback, useEffect, useState } from 'react';
-import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { Link, useNavigate } from 'react-router';
 import { ArrowRight, Check, Play, RefreshCw, Users } from 'lucide-react';
 import { BrandMark } from '@/components/brand-mark';
 import { Mascot } from '@/components/mascot';
@@ -28,7 +25,7 @@ function generateRoomId(): string {
 }
 
 export default function Home() {
-  const router = useRouter();
+  const navigate = useNavigate();
   const [roomName, setRoomName] = useState('');
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -62,7 +59,7 @@ export default function Home() {
   const createRoom = (event?: React.FormEvent) => {
     event?.preventDefault();
     const sanitized = roomName.trim().replace(ROOM_ID_ALLOWED_PATTERN, '');
-    router.push(`/room/${sanitized || generateRoomId()}`);
+    navigate(`/room/${sanitized || generateRoomId()}`);
   };
 
   const retry = () => {
@@ -214,7 +211,7 @@ export default function Home() {
                 {rooms.map((room) => (
                   <li key={room.id}>
                     <Link
-                      href={`/room/${room.id}`}
+                      to={`/room/${room.id}`}
                       className="group flex items-center gap-3 rounded-xl p-2.5 hover:bg-white/5"
                     >
                       <span

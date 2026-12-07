@@ -51,7 +51,7 @@ export async function emulateQueueResolution(
       ws.send(message);
     });
     ws.onMessage((message) => {
-      let parsed: { type?: string; payload?: { url?: unknown } } | null = null;
+      let parsed: { type?: string; payload?: { url?: unknown } } | null;
       try {
         parsed = JSON.parse(String(message));
       } catch {

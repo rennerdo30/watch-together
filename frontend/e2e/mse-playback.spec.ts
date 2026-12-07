@@ -13,8 +13,8 @@ import path from 'node:path';
  * exercised on real box layouts rather than a synthetic stand-in.
  */
 
-const FIXTURES = path.resolve(__dirname, '../../backend/tests/fixtures');
-const BACKEND_DIR = path.resolve(__dirname, '../../backend');
+const FIXTURES = path.resolve(import.meta.dirname, '../../backend/tests/fixtures');
+const BACKEND_DIR = path.resolve(import.meta.dirname, '../../backend');
 const PYTHON = process.env.PYTHON_BIN ?? (process.env.CI ? 'python' : '../venv/bin/python');
 
 /** Build the manifest with the backend's own generator, via its Python API. */
@@ -73,7 +73,7 @@ test('shaka plays a generated manifest through one media element', async ({ page
   // The compiled bundle is injected directly: bare module specifiers do
   // not resolve inside the page's evaluation context.
   await page.addScriptTag({
-    path: require.resolve('shaka-player/dist/shaka-player.compiled.js'),
+    path: path.resolve(import.meta.dirname, '../node_modules/shaka-player/dist/shaka-player.compiled.js'),
   });
 
   const result = await page.evaluate(async () => {

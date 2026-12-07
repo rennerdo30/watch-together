@@ -195,16 +195,13 @@ services:
     depends_on:
       - dns
       - backend
-    environment:
-      # Server-side rendering reaches the backend over the internal network.
-      BACKEND_URL: http://backend:8000
     networks: [ watch_net ]
     expose: [ "3000" ]
     deploy:
       resources:
         limits:
-          memory: 1G
-          cpus: '1.0'
+          memory: 128M
+          cpus: '0.25'
 
   nginx:
     image: nginx:1.30.8-alpine

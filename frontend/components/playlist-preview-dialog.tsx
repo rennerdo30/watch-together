@@ -1,5 +1,3 @@
-'use client';
-
 import { useEffect, useRef, useState } from 'react';
 import { Loader2, X } from 'lucide-react';
 
@@ -144,7 +142,6 @@ export function PlaylistPreviewDialog({ roomId, url, onClose, onImported }: Play
                                             className="h-4 w-4 shrink-0 accent-[color:var(--accent-primary)]" />
                                         <span className="w-6 shrink-0 text-right text-xs text-neutral-500">{entry.index}</span>
                                         {entry.thumbnail ? (
-                                            // eslint-disable-next-line @next/next/no-img-element
                                             <img src={entry.thumbnail} alt="" loading="lazy" className="h-12 w-[5.3rem] shrink-0 rounded bg-neutral-800 object-cover" />
                                         ) : <span className="h-12 w-[5.3rem] shrink-0 rounded bg-neutral-800" />}
                                         <span className="min-w-0 flex-1">

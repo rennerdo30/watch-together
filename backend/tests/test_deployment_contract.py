@@ -1179,9 +1179,9 @@ class TestOneBrandMark:
             assert struct.unpack(">II", data[16:24]) == (size, size)
         apple = (self.FRONTEND / "public" / "apple-touch-icon.png").read_bytes()
         assert struct.unpack(">II", apple[16:24]) == (180, 180)
-        layout = (self.FRONTEND / "app" / "layout.tsx").read_text(encoding="utf-8")
-        assert 'apple: "/apple-touch-icon.png"' in layout
-        ico = (self.FRONTEND / "app" / "favicon.ico").read_bytes()
+        index_html = (self.FRONTEND / "index.html").read_text(encoding="utf-8")
+        assert 'href="/apple-touch-icon.png"' in index_html
+        ico = (self.FRONTEND / "public" / "favicon.ico").read_bytes()
         assert ico[:4] == b"\x00\x00\x01\x00" and b"\x89PNG" in ico
 
     def test_no_unused_template_assets(self):
@@ -1205,6 +1205,16 @@ class TestDeploymentDependencyRefresh:
         dockerfile = (REPO_ROOT / "frontend/Dockerfile").read_text()
         assert "RUN npm ci" in dockerfile
         assert "legacy-peer-deps" not in dockerfile
+
+    def test_frontend_ships_static_spa_on_nginx_without_next_or_node_runtime(self):
+        pkg = (REPO_ROOT / "frontend/package.json").read_text(encoding="utf-8")
+        assert '"next"' not in pkg
+        assert '"vite"' in pkg
+        dockerfile = (REPO_ROOT / "frontend/Dockerfile").read_text(encoding="utf-8")
+        final_stage = dockerfile.rsplit("FROM ", 1)[1]
+        assert final_stage.startswith("nginx:")
+        assert "node " not in final_stage
+        assert "/usr/share/nginx/html" in final_stage
 
 
 class TestLogsCanBeRead:

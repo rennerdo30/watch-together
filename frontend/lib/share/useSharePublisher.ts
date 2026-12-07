@@ -1,5 +1,3 @@
-'use client';
-
 /**
  * Pushing one captured screen up to the server.
  *

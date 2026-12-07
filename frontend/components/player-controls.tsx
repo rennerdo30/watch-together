@@ -1,5 +1,3 @@
-'use client';
-
 import type { FramegenMode } from '@/lib/framegen/policy';
 
 import { useEffect, useRef, useState } from 'react';
@@ -533,28 +531,6 @@ export function PlayerControls({
                 </div>
             </div>
             </div>
-
-            <style jsx global>{`
-                input[type='range'] {
-                    -webkit-appearance: none;
-                    background: transparent;
-                }
-                input[type='range']::-webkit-slider-thumb {
-                    -webkit-appearance: none;
-                    height: 12px;
-                    width: 12px;
-                    border-radius: 50%;
-                    background: white;
-                    cursor: pointer;
-                    margin-top: -4px;
-                }
-                input[type='range']::-webkit-slider-runnable-track {
-                    width: 100%;
-                    height: 4px;
-                    background: rgba(255,255,255,0.2);
-                    border-radius: 4px;
-                }
-            `}</style>
         </div>
         {/* Outside the bar: its fade uses a transform, which would trap the
             phone sheet's fixed position inside the player. */}

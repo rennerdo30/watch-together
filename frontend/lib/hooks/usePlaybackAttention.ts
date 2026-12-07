@@ -1,5 +1,3 @@
-'use client';
-
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import type { PlaybackStart } from '@/lib/playback';

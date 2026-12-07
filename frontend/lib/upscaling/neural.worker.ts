@@ -56,6 +56,7 @@ async function initialize(width: number, height: number, mode: ContentMode) {
   // describe HTMLCanvasElement. Recreate on model/resolution changes: upstream
   // updateResolution destroys its device and then tries to reuse that device.
   device.pushErrorScope('validation');
+  let scopeError: GPUError | null;
   try {
     model = new WebSR({ canvas: canvas as unknown as HTMLCanvasElement, gpu: device,
       weights: weights.get(mode), network_name: 'anime4k/cnn-2x-s', resolution: { width, height } });
@@ -69,9 +70,9 @@ async function initialize(width: number, height: number, mode: ContentMode) {
       layer.lazyLoadSetup = () => { if (!initialized) { setup(); initialized = true; } };
     }
   } finally {
-    const error = await device.popErrorScope();
-    if (error) throw new Error(error.message);
+    scopeError = await device.popErrorScope();
   }
+  if (scopeError) throw new Error(scopeError.message);
   key = `${width}:${height}:${mode}`;
 }
 

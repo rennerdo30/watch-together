@@ -1,11 +1,9 @@
-"use client";
-
 import { createRoomAuthRecovery } from '@/lib/room-auth-recovery';
 
 import { useStoredTheme } from '@/lib/hooks/useStoredTheme';
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { useParams, useRouter, useSearchParams } from 'next/navigation';
+import { useNavigate, useParams, useSearchParams } from 'react-router';
 import {
     Loader2, Users, Link as LinkIcon,
     Plus, SkipForward,
@@ -135,8 +133,8 @@ const playbackEngineOf = (video: ResolveResponse): PlaybackEngine =>
     video.stream_type === 'dash' ? 'mse' : isHlsUrl(video.stream_url ?? '') ? 'hls' : 'direct';
 
 export default function RoomPage() {
-    const { id: roomId } = useParams() as { id: string };
-    const router = useRouter();
+    const { id: roomId = '' } = useParams<{ id: string }>();
+    const navigate = useNavigate();
 
     // UI State
     const [videoData, setVideoData] = useState<ResolveResponse | null>(null);
@@ -158,8 +156,6 @@ export default function RoomPage() {
     const [useProxy, setUseProxy] = useLocalStorageState('wt_proxy', true, parseStoredBoolean, String);
     const [sidebarTab, setSidebarTab] = useState<'queue' | 'users' | 'chat' | 'log' | 'chapters'>('queue');
     const [activityLog, setActivityLog] = useState<RoomActivityEvent[]>([]);
-    const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
-    const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
     const [showDebug, setShowDebug] = useState(false);
     const [syncState, setSyncState] = useState({ isPlaying: false, timestamp: 0, lastSync: '' });
     const [loadingQueueIndex, setLoadingQueueIndex] = useState<number | null>(null);
@@ -261,7 +257,6 @@ export default function RoomPage() {
     // was typed, and the address deliberately never changes.
     const pendingRenameRef = useRef<string | null>(null);
     const pingIntervalRef = useRef<NodeJS.Timeout | null>(null);
-    const videoElementRef = useRef<HTMLVideoElement | null>(null);
 
     const syncThresholdRef = useRef(4);
     const [syncThreshold, setSyncThresholdState] = useLocalStorageState('w2g-sync-threshold', 4, parsePositiveNumber);
@@ -293,7 +288,7 @@ export default function RoomPage() {
         setStoredSidebarWidth(sidebarWidthRef.current);
     }, [handleMouseMove, setStoredSidebarWidth]);
 
-    const startResizing = useCallback((e: React.MouseEvent) => {
+    const startResizing = useCallback(() => {
         isResizing.current = true;
         document.addEventListener('mousemove', handleMouseMove);
         document.addEventListener('mouseup', stopResizing);
@@ -457,7 +452,7 @@ export default function RoomPage() {
 
     // In development the identity travels as a query parameter, exactly as
     // it does on the room socket.
-    const searchParams = useSearchParams();
+    const [searchParams] = useSearchParams();
     const devUser = searchParams.get('user') ?? undefined;
 
     // `sendMsg` is defined further down; reaching it through a ref keeps
@@ -761,8 +756,10 @@ export default function RoomPage() {
                     }
                 }
                 // Reset playback rate after seek
-                const seekVideo = playerRef.current?.getVideoElement?.();
-                if (seekVideo) seekVideo.playbackRate = 1.0;
+                {
+                    const seekVideo = playerRef.current?.getVideoElement?.();
+                    if (seekVideo) seekVideo.playbackRate = 1.0;
+                }
                 break;
             case 'queue_update':
                 if (payload.queue) setQueue(payload.queue);
@@ -810,7 +807,7 @@ export default function RoomPage() {
                     ? payload.message
                     : 'This room was closed by an administrator';
                 toast.error(message);
-                setTimeout(() => router.push('/'), ROOM_CLOSED_REDIRECT_DELAY_MS);
+                setTimeout(() => navigate('/'), ROOM_CLOSED_REDIRECT_DELAY_MS);
                 break;
             }
             case 'resolve_failed':
@@ -1193,7 +1190,7 @@ export default function RoomPage() {
                 <div className="flex items-center gap-2">
                     <button
                         type="button"
-                        onClick={() => router.push('/')}
+                        onClick={() => navigate('/')}
                         aria-label="Back to all rooms"
                         title="Back to all rooms"
                         className="w-8 h-8 rounded-lg flex items-center justify-center transition-opacity hover:opacity-80 shrink-0"

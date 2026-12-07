@@ -8,27 +8,19 @@ RUN npm ci
 COPY . .
 RUN npm run build
 
-FROM node:26.14.0-alpine AS runner
+FROM nginx:1.30.8-alpine AS runner
 
-WORKDIR /app
+# Create non-root user matching k3s securityContext (1001:1001)
+RUN addgroup --system --gid 1001 appgroup && \
+    adduser --system --uid 1001 --ingroup appgroup appuser && \
+    rm -rf /etc/nginx/conf.d/* /usr/share/nginx/html/* && \
+    chown -R appuser:appgroup /var/cache/nginx /var/log/nginx
 
-ENV NODE_ENV=production
+COPY --chown=appuser:appgroup nginx.conf /etc/nginx/nginx.conf
+COPY --from=builder --chown=appuser:appgroup /app/dist /usr/share/nginx/html
 
-# Create non-root user for security
-RUN addgroup --system --gid 1001 nodejs && \
-    adduser --system --uid 1001 nextjs
-
-# Copy necessary files from builder
-COPY --from=builder /app/public ./public
-COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
-COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
-
-# Switch to non-root user
-USER nextjs
+USER appuser
 
 EXPOSE 3000
 
-ENV PORT=3000
-ENV HOSTNAME="0.0.0.0"
-
-CMD ["node", "server.js"]
+CMD ["nginx", "-g", "daemon off;"]

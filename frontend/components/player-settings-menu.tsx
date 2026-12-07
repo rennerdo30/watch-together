@@ -1,5 +1,3 @@
-'use client';
-
 import { useId, useState, type ReactNode } from 'react';
 import { AudioLines, Check, ChevronLeft, ChevronRight, Film, Languages, Sparkles, Timer } from 'lucide-react';
 import { SettingRow, Switch } from '@/components/settings-ui';
