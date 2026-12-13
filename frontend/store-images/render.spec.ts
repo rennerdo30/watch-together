@@ -59,7 +59,7 @@ test('render the Chrome Web Store images', async ({ browser }) => {
   await admin.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(room.getByText('Movie night').first()).toBeVisible({ timeout: 10_000 });
   await room.addStyleTag({ content: `video{opacity:0!important} [data-stream-type]{background:transparent} .on-dark.relative{background:${SCENE} center/cover !important}
-    [data-sonner-toaster],[role=status][aria-live],div[style*="z-index: 9999"]{display:none!important} nextjs-portal{display:none!important}` });
+    [data-sonner-toaster],[role=status][aria-live],div[style*="z-index: 9999"]{display:none!important}` });
   await room.getByRole('tab', { name: /Audience/ }).click();
   await room.mouse.move(640, 420);
   await room.waitForTimeout(800);

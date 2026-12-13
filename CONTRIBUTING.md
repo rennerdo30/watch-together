@@ -86,7 +86,7 @@ watch-together/
 │   ├── api/routes/            # API route modules
 │   └── core/                  # Config, security
 ├── frontend/
-│   ├── app/                   # Next.js App Router pages
+│   ├── app/                   # Vite + React Router pages
 │   │   ├── page.tsx          # Home page
 │   │   └── room/[id]/        # Room page
 │   ├── components/

@@ -19,11 +19,9 @@ Served to browsers from `frontend/public/`, each with its licence text alongside
 | [Framegen](https://github.com/MONZikWasTaken/Framegen) 1.4.0 runtime | Motion smoothing (opt-in) | MIT | `frontend/public/framegen/v1/LICENSE.txt` |
 | Framegen v7-small **model weights** (`rt_v7s.*`) | Motion smoothing (opt-in) | **Non-commercial research and personal use only**; redistributed unchanged with its notice | `frontend/public/framegen/v1/WEIGHTS_LICENSE.md` |
 
-The app's npm dependencies (Next.js, React, Shaka Player, hls.js, lucide-react,
-dnd-kit and others) are under MIT, Apache-2.0, ISC, BSD or 0BSD licences. The
-frontend container image also contains `sharp`'s prebuilt libvips
-(LGPL-3.0-or-later), used by Next.js for image optimisation on the server; its
-source is at https://github.com/lovell/sharp-libvips.
+The app's npm dependencies (Vite, React, React Router, Shaka Player, hls.js,
+lucide-react, dnd-kit and others) are under MIT, Apache-2.0, ISC, BSD or 0BSD
+licences.
 
 ## In the published container images
 

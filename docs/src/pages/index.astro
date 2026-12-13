@@ -182,7 +182,7 @@ const description = 'A self-hosted watch party for YouTube, Twitch, Kick and 180
 
     <section class="band host" id="host" aria-labelledby="host-title">
       <h2 id="host-title">Run your own</h2>
-      <p class="intro">Watch Together is a Docker Compose stack: a FastAPI backend, the Next.js app and nginx in front. Put it behind a Cloudflare Tunnel and Access and only the people you invite get in, verified, with no port opened on your network.</p>
+      <p class="intro">Watch Together is a Docker Compose stack: a FastAPI backend, the Vite/React SPA and nginx in front. Put it behind a Cloudflare Tunnel and Access and only the people you invite get in, verified, with no port opened on your network.</p>
       <div class="dl-grid">
         <div class="dl">
           <h3>Start it</h3>
@@ -195,11 +195,11 @@ docker compose up -d --build</code></pre>
         </div>
         <div class="dl">
           <h3>What you are running</h3>
-          <pre class="diagram" aria-label="Browsers connect over HTTPS through an optional Cloudflare Tunnel to nginx, which routes the API and proxy and the WebSocket to FastAPI, and pages to Next.js."><code>browsers ── HTTPS ── Cloudflare Tunnel (optional)
+          <pre class="diagram" aria-label="Browsers connect over HTTPS through an optional Cloudflare Tunnel to nginx, which routes the API and proxy and the WebSocket to FastAPI, and serves the Vite/React SPA."><code>browsers ── HTTPS ── Cloudflare Tunnel (optional)
                               │
                             nginx
                   ┌───────────┴───────────┐
-       FastAPI: yt-dlp, rooms,      Next.js: the app
+       FastAPI: yt-dlp, rooms,      Vite SPA: the app
        manifests, the proxy</code></pre>
           <ul class="ticks">
             <li>One worker, by design: rooms and caches live in its memory.</li>

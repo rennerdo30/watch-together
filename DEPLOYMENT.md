@@ -46,7 +46,7 @@ The application runs on:
   `NGINX_BIND=0.0.0.0` (and optionally `NGINX_PORT`) to publish it to the LAN.
 
 Internal services (not exposed to host by default):
-- **Port 3000**: Next.js frontend (Docker-internal only)
+- **Port 3000**: Frontend static SPA (Docker-internal only)
 - **Port 8000**: FastAPI backend (Docker-internal only)
 - **Port 4416**: bgutil PO token provider (Docker-internal only)
 

@@ -14,7 +14,7 @@ import { SCENE } from './scene';
 
 const OUT = path.resolve(__dirname, '../../docs/public/shots');
 const VIEWPORT = { width: 1440, height: 900 };
-const HIDE_OVERLAYS = `[data-sonner-toaster],[role=status][aria-live],div[style*="z-index: 9999"]{display:none!important} nextjs-portal{display:none!important}`;
+const HIDE_OVERLAYS = `[data-sonner-toaster],[role=status][aria-live],div[style*="z-index: 9999"]{display:none!important}`;
 
 type Scheme = 'dark' | 'light';
 
