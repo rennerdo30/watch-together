@@ -8,16 +8,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Dependencies refreshed
 
-- Frontend: Next.js 16.5.0 (clears the advisory the dev server warned
-  about), Shaka Player 5.3.7, lucide-react 1.87.0, Tailwind 4.3.5,
-  tailwind-merge 3.7.3, ESLint 10.16.0, Playwright 1.65.2; `npm audit` is
-  clean. TypeScript stays at 6.0.3 (typescript-eslint 8.74 supports only
+- Frontend: Vite 8.4.2, React Router 8.5.4, hls.js 1.7.5, Shaka Player
+  5.3.8, lucide-react 1.91.0, Tailwind 4.3.5, tailwind-merge 3.7.3,
+  ESLint 10.17.0, typescript-eslint 8.75.0, Playwright 1.66.0; `npm audit`
+  is clean. TypeScript stays at 6.0.3 (typescript-eslint 8.75 supports only
   `<6.1`) and WebSR at 0.0.16 (0.1.1 no longer ships the TypeScript source
   or the model weights the upscaling build bundles).
-- Backend: FastAPI 0.165.1, Pydantic 2.14.4, Uvicorn 0.55.0, httpx 0.29.0,
-  websockets 17.4, anyio 4.16.0, pytest-asyncio 1.5.0.
-- Images: Python 3.15.2, Node 26.14.0, nginx 1.30.8 (stable line), Alpine
-  3.25.0 for the WireGuard exit. Docs: Astro 7.4.14, Starlight 0.43.2.
+- Backend: FastAPI 0.168.0, Pydantic 2.14.4, Uvicorn 0.56.0, idna 3.22,
+  yt-dlp 2026.12.12, curl_cffi 0.17.1, httpx 0.29.0, websockets 17.4,
+  anyio 4.16.0, pytest-asyncio 1.5.0.
+- Images: Python 3.15.3, Node 26.15.0, nginx 1.30.9 (stable line),
+  adguard/dnsproxy v0.87.1, Alpine 3.25.0 for the WireGuard exit. Docs:
+  Astro 7.5.1, Starlight 0.43.3.
 
 ### One seek bar, with the buffer inside it
 

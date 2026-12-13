@@ -204,7 +204,7 @@ services:
           cpus: '0.25'
 
   nginx:
-    image: nginx:1.30.8-alpine
+    image: nginx:1.30.9-alpine
     restart: unless-stopped
     logging: *capped_logs
     dns: *doh_resolver
@@ -281,7 +281,7 @@ services:
     # Cloudflare over HTTPS; it reaches 1.1.1.1 by address, so it needs no
     # resolver of its own. Pinned, not `latest`: cloudflared's proxy-dns
     # disappeared in 2026.2.0 and a floating tag crash-looped the stack.
-    image: adguard/dnsproxy:v0.86.0
+    image: adguard/dnsproxy:v0.87.1
     restart: unless-stopped
     logging: *capped_logs
     # --cache: every proxied segment that misses the cache resolves its

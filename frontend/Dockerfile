@@ -1,4 +1,4 @@
-FROM node:26.14.0-alpine AS builder
+FROM node:26.15.0-alpine AS builder
 
 WORKDIR /app
 
@@ -8,7 +8,7 @@ RUN npm ci
 COPY . .
 RUN npm run build
 
-FROM nginx:1.30.8-alpine AS runner
+FROM nginx:1.30.9-alpine AS runner
 
 # Create non-root user matching k3s securityContext (1001:1001)
 RUN addgroup --system --gid 1001 appgroup && \

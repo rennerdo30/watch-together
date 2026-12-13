@@ -810,7 +810,7 @@ class TestContainersResolveOverHttps:
 
     def test_a_doh_resolver_service_exists(self, compose):
         assert "\n  dns:\n" in compose
-        assert "image: adguard/dnsproxy:v0.86.0" in compose
+        assert "image: adguard/dnsproxy:v0.87.1" in compose
         assert "-l 0.0.0.0 -p 53" in compose
         assert "-u https://1.1.1.1/dns-query" in compose
         assert "-u https://1.0.0.1/dns-query" in compose
