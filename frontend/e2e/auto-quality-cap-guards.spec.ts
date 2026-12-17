@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 
-import { autoQualityCap } from '../lib/abr';
+import { autoQualityCap, mayBanForDroppedFrames } from '../lib/abr';
 import { sessionHighWater } from '../lib/bandwidth-memory';
 import { capHeadroom, parseQualityMode } from '../lib/quality-mode';
 import { stubAdaptiveStream, type VideoRung } from './adaptive-fixture';
@@ -40,6 +40,25 @@ test('an unmeasured surface caps nothing at all', () => {
   // A real surface still caps exactly as before.
   expect(autoQualityCap(ladder, 450, 1)).toBe(1080);
   expect(autoQualityCap(ladder, 1, 1)).toBe(360);
+});
+
+test('dropped frames alone never push auto quality below 480p', () => {
+  // A machine that drops a fifth of its frames at every resolution: the bans
+  // used to walk the ladder down to 144p.
+  const ladder = [144, 240, 360, 480, 720, 1080, 1440, 2160];
+  expect(mayBanForDroppedFrames(2160, ladder)).toBe(true);
+  expect(mayBanForDroppedFrames(720, ladder)).toBe(true);
+  // The floor itself and anything under it are never banned.
+  expect(mayBanForDroppedFrames(480, ladder)).toBe(false);
+  expect(mayBanForDroppedFrames(360, ladder)).toBe(false);
+  expect(mayBanForDroppedFrames(144, ladder)).toBe(false);
+  // 720p with 480p already banned: the next rung down would be 360p.
+  expect(mayBanForDroppedFrames(720, [144, 240, 360, 720, 1080])).toBe(false);
+  // A ladder that tops out under the floor is left alone.
+  expect(mayBanForDroppedFrames(360, [144, 240, 360])).toBe(false);
+  // Unknown playing height: no ban.
+  expect(mayBanForDroppedFrames(0, ladder)).toBe(false);
+  expect(mayBanForDroppedFrames(Number.NaN, ladder)).toBe(false);
 });
 
 test('a mode names its headroom, and anything unrecognised is Balanced', () => {
