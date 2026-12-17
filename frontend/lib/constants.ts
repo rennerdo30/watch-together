@@ -459,6 +459,19 @@ export const DASH_MIME_TYPE = 'application/dash+xml';
  * rung a load opens on (`openingPlan` in lib/abr.ts).
  */
 export const SHAKA_BANDWIDTH_DOWNGRADE_TARGET = 0.95;
+/**
+ * The lowest rung that dropped frames alone may push auto quality to.
+ *
+ * Shaka bans the playing rung for a while whenever more than 15% of frames
+ * in a two-second window were dropped, then picks again from what is left.
+ * When the drops come from the viewer's machine (no hardware acceleration,
+ * a refresh-rate mismatch, a busy GPU), they continue at every resolution,
+ * so the bans go all the way down to 144p and the picture is ruined without
+ * fixing anything. Below this height, stuttering video is still better to
+ * watch than a smooth smear. Bandwidth can still choose lower rungs.
+ */
+export const DROPPED_FRAMES_FLOOR_HEIGHT = 480;
+
 /** A typical audio track's bitrate, added to a video rung when predicting. */
 export const OPENING_PLAN_AUDIO_BPS = 128_000;
 

@@ -20,6 +20,7 @@
 
 import {
     ABR_CACHE_LOAD_THRESHOLD_MS,
+    DROPPED_FRAMES_FLOOR_HEIGHT,
     OPENING_PLAN_AUDIO_BPS,
     SHAKA_ABR_MIN_SAMPLE_BYTES,
     SHAKA_ABR_MIN_TOTAL_BYTES,
@@ -56,8 +57,38 @@ export function sampleTimeMs(deltaTimeMs: number, request: SampledRequest | unde
     return transferTimeMs >= ABR_CACHE_LOAD_THRESHOLD_MS ? transferTimeMs : deltaTimeMs;
 }
 
+/**
+ * Whether Shaka may ban the playing rung because it dropped too many frames.
+ *
+ * A ban only goes ahead when it leaves another rung at or above `floor` and
+ * below the one playing, so a series of bans stops at `floor`. A rung at or
+ * under `floor` is never banned for dropped frames. If the playing height is
+ * unknown, nothing is banned: skipping a ban costs a few dropped frames,
+ * while a wrong ban can cost the picture.
+ */
+export function mayBanForDroppedFrames(
+    currentHeight: number,
+    availableHeights: readonly number[],
+    floor: number = DROPPED_FRAMES_FLOOR_HEIGHT,
+): boolean {
+    if (!Number.isFinite(currentHeight) || currentHeight <= 0) return false;
+    if (currentHeight <= floor) return false;
+    return availableHeights.some((h) => Number.isFinite(h) && h >= floor && h < currentHeight);
+}
+
+/** The fields of a Shaka variant the dropped-frames floor reads. */
+interface FloorVariant {
+    video?: { height?: number | null } | null;
+}
+
+type DisableStreamCallback = (type: string, banDuration: number) => void;
+
 /** The methods used to sample and read Shaka's bandwidth estimator. */
 export interface AbrManagerLike {
+    init(switchCallback: (...args: never[]) => unknown, disableStreamCallback: DisableStreamCallback): void;
+    chooseVariant(preferFastSwitching?: boolean): FloorVariant | null;
+    setVariants(variants: FloorVariant[], isLowLatency?: boolean): boolean;
+    setMediaElement(mediaElement: HTMLMediaElement): void;
     getBandwidthEstimate(): number;
     segmentDownloaded(
         deltaTimeMs: number,
@@ -75,12 +106,55 @@ export interface ShakaAbrModule {
 
 /**
  * An `abrFactory` producing Shaka's default manager with latency-aware
- * sampling. Everything else — variant choice, switch timing, restrictions —
- * is the stock implementation.
+ * sampling, and dropped-frame bans that stop at DROPPED_FRAMES_FLOOR_HEIGHT
+ * (see `mayBanForDroppedFrames`). Everything else (variant choice, switch
+ * timing, restrictions) is the stock implementation.
  */
 export function latencyAwareAbrFactory(shaka: ShakaAbrModule, onEstimate: (bps: number) => void): () => AbrManagerLike {
     class LatencyAwareAbrManager extends shaka.abr.SimpleAbrManager {
         private measuredBytes = 0;
+        private floorVariants: FloorVariant[] = [];
+        private floorChosen: FloorVariant | null = null;
+        private floorElement: HTMLMediaElement | null = null;
+
+        // In SimpleAbrManager, disableStreamCallback is only called by the
+        // dropped-frames check; failed segments are banned by the player
+        // directly. So filtering here leaves network bans alone.
+        init(switchCallback: (...args: never[]) => unknown, disableStreamCallback: DisableStreamCallback): void {
+            super.init(switchCallback, (type, banDuration) => {
+                if (type === 'video' && !mayBanForDroppedFrames(this.playingHeight(), this.availableHeights())) {
+                    return;
+                }
+                disableStreamCallback(type, banDuration);
+            });
+        }
+
+        chooseVariant(preferFastSwitching?: boolean): FloorVariant | null {
+            const chosen = super.chooseVariant(preferFastSwitching);
+            this.floorChosen = chosen;
+            return chosen;
+        }
+
+        setVariants(variants: FloorVariant[], isLowLatency?: boolean): boolean {
+            this.floorVariants = variants;
+            return super.setVariants(variants, isLowLatency);
+        }
+
+        setMediaElement(mediaElement: HTMLMediaElement): void {
+            this.floorElement = mediaElement;
+            super.setMediaElement(mediaElement);
+        }
+
+        private playingHeight(): number {
+            const chosen = this.floorChosen?.video?.height;
+            if (typeof chosen === 'number' && chosen > 0) return chosen;
+            const element = this.floorElement as HTMLVideoElement | null;
+            return element?.videoHeight ?? 0;
+        }
+
+        private availableHeights(): number[] {
+            return this.floorVariants.map((variant) => variant.video?.height ?? 0);
+        }
 
         segmentDownloaded(
             deltaTimeMs: number,

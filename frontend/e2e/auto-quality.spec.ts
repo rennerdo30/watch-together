@@ -83,9 +83,18 @@ test('the wait for headers is not charged against the bytes of a segment', () =>
   expect(sampleTimeMs(NaN, { packetNumber: 1, timeToFirstByte: 10 })).toBeNaN();
 });
 
+/** The parts of SimpleAbrManager these tests do not exercise, as no-ops. */
+class StubAbrManager {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  init(_switch?: unknown, _disableStream?: (type: string, banDuration: number) => void): void {}
+  chooseVariant(): { video?: { height?: number | null } | null } | null { return null; }
+  setVariants(): boolean { return true; }
+  setMediaElement(): void {}
+}
+
 test('the manager hands Shaka the corrected time and everything else untouched', () => {
   const calls: unknown[][] = [];
-  class FakeSimpleAbrManager implements AbrManagerLike {
+  class FakeSimpleAbrManager extends StubAbrManager implements AbrManagerLike {
     getBandwidthEstimate() { return 700_000; }
     segmentDownloaded(...args: unknown[]): void {
       calls.push(args);
@@ -106,7 +115,7 @@ test('the manager hands Shaka the corrected time and everything else untouched',
 
 test('bandwidth memory receives measurements only after enough non-cache bytes', () => {
   const estimates: number[] = [];
-  class FakeSimpleAbrManager {
+  class FakeSimpleAbrManager extends StubAbrManager {
     segmentDownloaded() {}
     getBandwidthEstimate() { return 8_000_000; }
   }
@@ -120,6 +129,38 @@ test('bandwidth memory receives measurements only after enough non-cache bytes',
   expect(estimates).toEqual([]);
   manager.segmentDownloaded(100, 64_000, true);
   expect(estimates).toEqual([8_000_000]);
+});
+
+test('dropped-frame bans reach Shaka only above the 480p floor', () => {
+  const banned: string[] = [];
+  let disable: ((type: string, banDuration: number) => void) | null = null;
+  let playing = 2160;
+  class FakeSimpleAbrManager extends StubAbrManager {
+    init(_switch: unknown, disableStream: (type: string, banDuration: number) => void): void {
+      disable = disableStream;
+    }
+    chooseVariant() { return { video: { height: playing } }; }
+    segmentDownloaded() {}
+    getBandwidthEstimate() { return 8_000_000; }
+  }
+  const manager = latencyAwareAbrFactory({ abr: { SimpleAbrManager: FakeSimpleAbrManager } }, () => {})();
+  manager.init(() => {}, (type) => banned.push(type));
+  const heights = [144, 240, 360, 480, 720, 1080, 2160];
+  const variants = heights.map((height) => ({ video: { height } }));
+  manager.setVariants(variants);
+
+  manager.chooseVariant();
+  disable!('video', 30);
+  expect(banned).toEqual(['video']);
+
+  playing = 480;
+  manager.chooseVariant();
+  disable!('video', 30);
+  expect(banned).toEqual(['video']);
+
+  // Other stream types pass through untouched.
+  disable!('audio', 30);
+  expect(banned).toEqual(['video', 'audio']);
 });
 
 test('auto opens on the rendition the configured estimate affords, not what the browser claims', async ({ page }) => {
