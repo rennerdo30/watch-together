@@ -252,7 +252,7 @@ test('a source already at the chosen rate leaves the picture to video enhancemen
   const capable = await page.evaluate(async () => (await navigator.gpu?.requestAdapter())?.features.has('shader-f16') ?? false);
   test.skip(!capable, 'No float16 WebGPU adapter in this browser');
   const enhancement = page.getByRole('status', { name: 'Video enhancement status' });
-  await page.getByLabel('Video enhancement (beta)').selectOption('general');
+  await page.getByRole('switch', { name: 'Video enhancement (beta)' }).click();
   await select.selectOption('30');
   await expect(status).toContainText('Ready', { timeout: 60000 });
   await video.evaluate((v: HTMLVideoElement) => v.play());

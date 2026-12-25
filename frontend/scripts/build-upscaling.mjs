@@ -10,15 +10,12 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const output = path.join(root, 'public/upscaling/v2');
 const websr = path.join(root, 'node_modules/@websr/websr');
 const models = path.join(root, 'lib/upscaling/models');
-const litert = path.join(root, 'node_modules/@litertjs/core');
 // Generated in full below; an earlier version's assets would ship along with it.
 await rm(path.dirname(output), { recursive: true, force: true });
 await mkdir(output, { recursive: true });
 await build({
   absWorkingDir: root,
-  entryPoints: ['lib/upscaling/neural.worker.ts', 'lib/upscaling/classifier.worker.ts'],
-  // LiteRT's Emscripten loader uses importScripts in workers; emit classic
-  // self-contained workers rather than module workers.
+  entryPoints: ['lib/upscaling/neural.worker.ts'],
   outdir: output, bundle: true, minify: true, format: 'iife', platform: 'browser', target: 'es2022',
   legalComments: 'linked',
   pure: ['console.log'],
@@ -35,17 +32,9 @@ for (const line of (await readFile(path.join(models, 'SHA256SUMS'), 'utf8')).tri
   if (createHash('sha256').update(contents).digest('hex') !== expected) throw new Error(`Model does not match its checksum: ${file}`);
   await writeFile(path.join(output, file), contents);
 }
-for (const variant of ['internal', 'compat_internal']) {
-  for (const extension of ['js', 'wasm']) {
-    const file = `litert_wasm_${variant}.${extension}`;
-    // Emscripten in a classic worker resolves its .wasm relative to the worker
-    // URL, so place the runtime beside the worker rather than in a subfolder.
-    await copyFile(path.join(litert, 'wasm', file), path.join(output, file));
-  }
-}
 await writeFile(path.join(output, 'LICENSE-WebSR.txt'), await readFile(path.join(websr, 'LICENSE')));
 await copyFile(path.join(root, 'lib/upscaling/THIRD_PARTY_NOTICES.txt'), path.join(output, 'THIRD_PARTY_NOTICES.txt'));
-console.log('Built local upscaling workers, models, and WASM runtime.');
+console.log('Built local upscaling worker and models.');
 
 // Frame interpolation is opt-in; package and models are version-pinned and self-hosted.
 const framegenOutput = path.join(root, 'public/framegen/v1');

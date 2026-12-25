@@ -34,6 +34,9 @@ void main() {
 }
 `;
 
+/** Restrained: stronger values draw halos around text and grain. */
+const SHARPENING = 0.12;
+
 export class SpatialRenderer {
   private gl: WebGL2RenderingContext;
   private program: WebGLProgram;
@@ -80,7 +83,7 @@ export class SpatialRenderer {
     } catch (error) { gl.deleteProgram(program); gl.getExtension('WEBGL_lose_context')?.loseContext(); throw error; }
   }
 
-  async render(video: HTMLVideoElement, width: number, height: number, animation: boolean) {
+  async render(video: HTMLVideoElement, width: number, height: number) {
     const gl = this.gl;
     if (this.disposed || gl.isContextLost()) throw new Error('GPU connection lost');
     if (Math.max(video.videoWidth, video.videoHeight, width, height) > this.maxTexture) throw new Error('GPU size limit');
@@ -89,7 +92,7 @@ export class SpatialRenderer {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
     gl.uniform2f(gl.getUniformLocation(this.program, 'inputSize'), video.videoWidth, video.videoHeight);
     gl.uniform2f(gl.getUniformLocation(this.program, 'outputSize'), width, height);
-    gl.uniform1f(gl.getUniformLocation(this.program, 'strength'), animation ? 0.3 : 0.12);
+    gl.uniform1f(gl.getUniformLocation(this.program, 'strength'), SHARPENING);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     if (gl.getError() !== gl.NO_ERROR) throw new Error('Frame could not be enhanced');
     const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);

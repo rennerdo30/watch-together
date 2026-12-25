@@ -3,7 +3,6 @@ import type { FramegenMode } from '@/lib/framegen/policy';
 import { useEffect, useRef, useState } from 'react';
 import { Play, Pause, Volume2, VolumeX, Maximize, Minimize, Settings, Activity, PictureInPicture, Ear, Sparkles } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import type { UpscaleMode } from '@/lib/upscaling/policy';
 import type { QualityMode } from '@/lib/quality-mode';
 import {
     HIGHLIGHT_CATEGORY,
@@ -81,8 +80,8 @@ interface PlayerControlsProps {
     framegenMode?: FramegenMode;
     onFramegenModeChange?: (mode: FramegenMode) => void;
     framegenStatus?: string;
-    enhancementMode?: UpscaleMode;
-    onEnhancementModeChange?: (mode: UpscaleMode) => void;
+    enhancementActive?: boolean;
+    onToggleEnhancement?: () => void;
     enhancementStatus?: string;
     /** Segments the room skips (or could skip), drawn on the seek bar. */
     sponsorSegments?: SponsorSegment[];
@@ -141,8 +140,8 @@ export function PlayerControls({
     framegenMode = 'off',
     onFramegenModeChange,
     framegenStatus,
-    enhancementMode = 'off',
-    onEnhancementModeChange,
+    enhancementActive = false,
+    onToggleEnhancement,
     enhancementStatus,
     sponsorSegments = [],
     storyboard,
@@ -555,8 +554,8 @@ export function PlayerControls({
                 onNightModeGainChange={onNightModeGainChange}
                 monoAudio={monoAudio}
                 onToggleMono={onToggleMono}
-                enhancementMode={enhancementMode}
-                onEnhancementModeChange={onEnhancementModeChange}
+                enhancementActive={enhancementActive}
+                onToggleEnhancement={onToggleEnhancement}
                 enhancementStatus={enhancementStatus}
                 framegenMode={framegenMode}
                 onFramegenModeChange={onFramegenModeChange}

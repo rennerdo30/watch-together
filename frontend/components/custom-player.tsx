@@ -398,7 +398,7 @@ export function CustomPlayer({
     // and not when the source already plays at the chosen rate.
     const framegenOwnsPicture = framegenMode !== 'off' && framegenCapability.ready && framegenStatus.state !== 'unavailable'
         && !framegenStatus.passthrough;
-    const { hostRef: enhancementHostRef, mode: enhancementMode, setMode: setEnhancementMode, status: enhancementStatus } =
+    const { hostRef: enhancementHostRef, enabled: isEnhancementEnabled, setEnabled: setIsEnhancementEnabled, status: enhancementStatus } =
         useVideoEnhancement(mediaElement, isMseMode ? manifestUrl! : src, framegenOwnsPicture);
 
     const isBuffering = isMseMode ? shakaPlayer.isBuffering : hlsPlayer.isBuffering;
@@ -1171,8 +1171,8 @@ export function CustomPlayer({
                 framegenMode={framegenMode}
                 onFramegenModeChange={setFramegenMode}
                 framegenStatus={framegenCapability.ready ? framegenStatus.message : framegenCapability.message}
-                enhancementMode={enhancementMode}
-                onEnhancementModeChange={setEnhancementMode}
+                enhancementActive={isEnhancementEnabled}
+                onToggleEnhancement={() => setIsEnhancementEnabled(!isEnhancementEnabled)}
                 enhancementStatus={enhancementStatus.message}
                 normalizationActive={isLoudnessEnabled}
                 onToggleNormalization={() => setIsLoudnessEnabled(!isLoudnessEnabled)}
