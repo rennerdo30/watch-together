@@ -93,6 +93,21 @@ INFLIGHT_JOIN_TIMEOUT_SECONDS = 4
 # then a request for those bytes waits INFLIGHT_JOIN_TIMEOUT_SECONDS first.
 INFLIGHT_MAX_AGE_SECONDS = 30
 
+# How long an idle upstream connection is kept for the next request. httpx
+# drops one after 5s, and once a player's buffer is full it asks for the next
+# subsegment about every five seconds: each then paid for a new TCP and TLS
+# handshake with the CDN.
+UPSTREAM_KEEPALIVE_SECONDS = 60.0
+UPSTREAM_MAX_CONNECTIONS = 100
+UPSTREAM_MAX_KEEPALIVE_CONNECTIONS = 20
+
+# How long a room message may wait on one member's full socket buffer. Only a
+# connection that has stopped reading gets there; it is closed, and the
+# member's page reconnects and is sent the room's current state.
+ROOM_SEND_TIMEOUT_SECONDS = 5.0
+# WebSocket close code "try again later".
+ROOM_CLOSE_STALLED = 1013
+
 # --- Sharing a screen with the room ----------------------------------------
 # The media travels through this process: the sharer's browser encodes its
 # screen with MediaRecorder and pushes the chunks up `/ws/share/{room}`, and

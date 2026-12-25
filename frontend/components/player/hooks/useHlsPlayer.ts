@@ -1,7 +1,7 @@
 import { reportClientError, reportPlayerError } from '@/lib/client-errors';
 
 import { useRef, useEffect, useCallback, useState, useMemo } from 'react';
-import Hls, { type LevelDetails } from 'hls.js';
+import type { default as HlsEngine, LevelDetails } from 'hls.js';
 
 import { startPlayback, type PlaybackStart } from '@/lib/playback';
 import { liveSyncTargetSeconds } from '@/lib/live-latency';
@@ -61,8 +61,6 @@ export interface UseHlsPlayerReturn {
     currentLevel: number;
     stats: HlsStats;
     setLevel: (index: number) => void;
-    isHlsSupported: boolean;
-    isNativeHls: boolean;
 }
 
 /**
@@ -91,7 +89,7 @@ export function useHlsPlayer(options: UseHlsPlayerOptions): UseHlsPlayerReturn {
     } = options;
 
     // HLS instance ref
-    const hlsRef = useRef<Hls | null>(null);
+    const hlsRef = useRef<HlsEngine | null>(null);
     const isAutoPlayingRef = useRef(false);
     const recoveryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const recoverStalledLiveRef = useRef<(() => void) | null>(null);
@@ -147,8 +145,6 @@ export function useHlsPlayer(options: UseHlsPlayerOptions): UseHlsPlayerReturn {
         totalBytes: 0,
     });
 
-    // Check HLS support
-    const isHlsSupported = typeof window !== 'undefined' && Hls.isSupported();
     const isNativeHls = useMemo(() => {
         if (typeof window === 'undefined') return false;
         const testVideo = document.createElement('video');
@@ -177,9 +173,10 @@ export function useHlsPlayer(options: UseHlsPlayerOptions): UseHlsPlayerReturn {
     }, []);
 
     /**
-     * Initialize HLS.js player or direct video playback
+     * Initialize HLS.js player or direct video playback. `Hls` is the loaded
+     * engine, or null for a source that does not need it.
      */
-    const initHls = useCallback(() => {
+    const initHls = useCallback((Hls: typeof HlsEngine | null) => {
         const video = videoRef.current;
         if (!video || !src || !enabled) return;
 
@@ -247,7 +244,7 @@ export function useHlsPlayer(options: UseHlsPlayerOptions): UseHlsPlayerReturn {
             return;
         }
 
-        if (isHlsSupported) {
+        if (Hls?.isSupported()) {
             const hls = new Hls({
                 enableWorker: true,
                 lowLatencyMode: isLive,
@@ -260,7 +257,7 @@ export function useHlsPlayer(options: UseHlsPlayerOptions): UseHlsPlayerReturn {
                 // A live playhead that catches up with a late playlist waits
                 // for the next segment instead of being sent back to replay
                 // the last few seconds; see lib/live-edge.
-                streamController: edgeWaitingStreamController(),
+                streamController: edgeWaitingStreamController(Hls),
                 // How far ahead playback is carried without the network;
                 // see the constants for what bounds it.
                 backBufferLength: HLS_BACK_BUFFER_SECONDS,
@@ -522,7 +519,7 @@ export function useHlsPlayer(options: UseHlsPlayerOptions): UseHlsPlayerReturn {
 
             video.addEventListener('loadedmetadata', onLoadedMetadata, { once: true });
         }
-    }, [videoRef, src, enabled, autoPlay, initialTime, isLive, isHlsSource, isHlsSupported, isNativeHls, retryBudget]);
+    }, [videoRef, src, enabled, autoPlay, initialTime, isLive, isHlsSource, isNativeHls, retryBudget]);
 
     // === EFFECT: Initialize on mount/src change ===
     const initVersionRef = useRef(0);
@@ -538,15 +535,32 @@ export function useHlsPlayer(options: UseHlsPlayerOptions): UseHlsPlayerReturn {
 
         const currentVersion = ++initVersionRef.current;
         let initTimer: number | null = null;
+        let cancelled = false;
         if (enabled && src) {
             initTimer = window.setTimeout(() => {
                 // Verify this is still the current version (prevents double init on rapid changes)
                 if (initVersionRef.current !== currentVersion) return;
-                initHls();
+                if (!isHlsSource(src)) {
+                    initHls(null);
+                    return;
+                }
+                // Loaded on demand: hls.js is over half of the room page's
+                // script, and most rooms never play an HLS source.
+                import('hls.js').then(
+                    ({ default: Hls }) => { if (!cancelled) initHls(Hls); },
+                    (error: unknown) => {
+                        if (cancelled) return;
+                        reportClientError({ source: 'media', message: `hls.js did not load: ${String(error)}` });
+                        callbackRefs.current.onError?.('The player could not be loaded. Reload the page to try again.');
+                        setIsLoading(false);
+                        callbackRefs.current.onLoadingChange?.(false);
+                    },
+                );
             }, 0);
         }
 
         return () => {
+            cancelled = true;
             if (initTimer) {
                 window.clearTimeout(initTimer);
             }
@@ -640,7 +654,5 @@ export function useHlsPlayer(options: UseHlsPlayerOptions): UseHlsPlayerReturn {
         currentLevel,
         stats,
         setLevel,
-        isHlsSupported,
-        isNativeHls,
     };
 }

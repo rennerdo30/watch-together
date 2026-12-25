@@ -25,6 +25,7 @@ from core.config import (
     PREFETCH_SESSION_TTL, DEFAULT_USER_AGENT,
     PREFETCH_AHEAD_VIDEO_SUBSEGMENTS, PREFETCH_AHEAD_AUDIO_SUBSEGMENTS,
     PREFETCH_READ_AHEAD_CONCURRENCY, PREWARM_CONCURRENCY, PREFETCH_MAX_PENDING_SPANS,
+    UPSTREAM_KEEPALIVE_SECONDS,
 )
 
 logger = logging.getLogger(__name__)
@@ -110,7 +111,7 @@ class PrefetchSession:
                 follow_redirects=False,
                 trust_env=False,
                 timeout=httpx.Timeout(30.0),
-                limits=httpx.Limits(max_connections=5)
+                limits=httpx.Limits(max_connections=5, keepalive_expiry=UPSTREAM_KEEPALIVE_SECONDS)
             )
 
         async def fetch_segment(url: str) -> None:
@@ -118,9 +119,12 @@ class PrefetchSession:
             cookie = fetcher.cookie
             cache_key = get_segment_cache_key(url, 0, None, fetcher.cache_identity)
 
-            # Check if already in memory cache (not counted: this is not a viewer)
-            if memory_cache.contains(cache_key):
-                self.prefetched.add(url)
+            def already_there() -> bool:
+                # Not counted as a hit: this is not a viewer.
+                return (memory_cache.contains(cache_key)
+                        or inflight.is_fetching(url, 0, None, fetcher.cache_identity))
+
+            if already_there():
                 return
 
             try:
@@ -133,41 +137,48 @@ class PrefetchSession:
                 if cookie:
                     headers['Cookie'] = cookie
                 async with _read_ahead_slots:
-                    fetch_client = await egress.http_client_for_url(
-                        url, self._client, exit_id=stream_owner.exit_of(self.manifest_url)
-                    )
-                    resp, _pinned = await open_upstream_stream(fetch_client, url, headers)
-                    try:
-                        if resp.status_code != 200 or resp.headers.get("content-encoding", "identity") != "identity":
-                            return
-                        chunks = []
-                        size = 0
-                        async for chunk in resp.aiter_raw():
-                            size += len(chunk)
-                            if size > 24 * 1024 * 1024:
+                    # The wait for a slot can be long enough for a viewer to
+                    # have fetched this segment themselves.
+                    if already_there():
+                        return
+                    # Until its bytes are in memory, a viewer asking for this
+                    # segment waits for this fetch rather than repeating it.
+                    with inflight.fetching(url, 0, None, fetcher.cache_identity):
+                        fetch_client = await egress.http_client_for_url(
+                            url, self._client, exit_id=stream_owner.exit_of(self.manifest_url)
+                        )
+                        resp, _pinned = await open_upstream_stream(fetch_client, url, headers)
+                        try:
+                            if resp.status_code != 200 or resp.headers.get("content-encoding", "identity") != "identity":
                                 return
-                            chunks.append(chunk)
-                        body = b''.join(chunks)
-                        if resp.headers.get('content-length') and len(body) != int(resp.headers['content-length']):
-                            return
-                    finally:
-                        await resp.aclose()
+                            chunks = []
+                            size = 0
+                            async for chunk in resp.aiter_raw():
+                                size += len(chunk)
+                                if size > 24 * 1024 * 1024:
+                                    return
+                                chunks.append(chunk)
+                            body = b''.join(chunks)
+                            if resp.headers.get('content-length') and len(body) != int(resp.headers['content-length']):
+                                return
+                        finally:
+                            await resp.aclose()
 
-                if resp.status_code in (200, 206):
-                    content_type = resp.headers.get("content-type", "video/mp4")
-                    await memory_cache.put(
-                        cache_key,
-                        body,
-                        content_type,
-                        is_audio=self.is_audio,
-                        content_range=resp.headers.get("content-range"),
-                    )
-                    self.prefetched.add(url)
+                        if resp.status_code in (200, 206):
+                            content_type = resp.headers.get("content-type", "video/mp4")
+                            await memory_cache.put(
+                                cache_key,
+                                body,
+                                content_type,
+                                is_audio=self.is_audio,
+                                content_range=resp.headers.get("content-range"),
+                            )
+                            self.prefetched.add(url)
 
-                    # Mark content as active for adaptive TTL
-                    url_hash = cache_key.split('_')[1] if '_' in cache_key else None
-                    if url_hash:
-                        await mark_content_active(url_hash)
+                            # Mark content as active for adaptive TTL
+                            url_hash = cache_key.split('_')[1] if '_' in cache_key else None
+                            if url_hash:
+                                await mark_content_active(url_hash)
 
             except Exception as e:
                 logger.debug(f"Segment prefetch failed: {e}")
@@ -196,16 +207,20 @@ async def get_or_create_session(manifest_url: str, is_audio: bool = False, ident
         return session
 
 
-async def notify_segment_for_url(segment_url: str, identity: Optional[str] = None):
+async def notify_segment_for_url(segment_url: str, identity: Optional[str] = None) -> bool:
     """
-    Notify all relevant prefetch sessions about a segment request.
+    Notify the prefetch session a segment belongs to that it was requested.
     Used when we can't directly identify the manifest URL.
+
+    Returns whether a parsed playlist lists this address, which is to say
+    whether it is a bounded media segment and not a file of any length.
     """
     async with _session_lock:
         for session in _prefetch_sessions.values():
             if session.identity == identity and segment_url in session.segment_urls:
                 session.notify_segment_requested(segment_url)
-                break
+                return True
+    return False
 
 
 # Speculation is bounded; demand requests never wait for a slot. Warming a

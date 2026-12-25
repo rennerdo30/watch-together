@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 from fastapi import WebSocket
 from core.config import (
     GUEST_IDENTITY, BROWSER_BUSY_OTHER_ROOM, BROWSER_BUSY_LIVE_SHARE, COOKIE_LEND_GRACE_SECONDS,
+    ROOM_CLOSE_STALLED, ROOM_SEND_TIMEOUT_SECONDS,
 )
 from services.database import save_room, get_all_rooms, delete_room
 from services.sponsorblock import SETTINGS_KEY as SPONSORBLOCK_KEY, normalize_settings
@@ -79,6 +80,9 @@ class ConnectionManager:
         # room_id -> {identity: monotonic time their last connection to it closed}.
         # Volatile on purpose, like the cookies it is consulted for.
         self._departed: Dict[str, Dict[str, float]] = {}
+        # Closes of stalled connections under way; asyncio itself keeps only a
+        # weak reference to a running task.
+        self._closing: set[asyncio.Task] = set()
 
     def cookie_lenders(self, room_id: str) -> List[str]:
         """Who a resolve for this room may borrow cookies from, in the order they are asked.
@@ -701,39 +705,65 @@ class ConnectionManager:
             return
 
         # Serialised once for the room, not once per member.
-        text = json.dumps(message, separators=(",", ":"), ensure_ascii=False)
-        dead_connections = []
-        for connection in self.active_connections[room_id]:
-            if connection != exclude:
-                try:
-                    await connection.send_text(text)
-                except Exception as e:
-                    logger.warning(f"Failed to send to connection in room {room_id}: {e}")
-                    dead_connections.append(connection)
+        dead_connections = await self._send_to_all(
+            [ws for ws in self.active_connections[room_id] if ws != exclude],
+            json.dumps(message, separators=(",", ":"), ensure_ascii=False), room_id)
+        if not dead_connections:
+            return
 
-        # Clean up dead connections and update members list
-        if dead_connections:
-            for conn in dead_connections:
-                try:
-                    await self.disconnect(conn, room_id)
-                except Exception as e:
-                    logger.warning(f"Error cleaning up dead connection: {e}")
+        for conn in dead_connections:
+            try:
+                await self.disconnect(conn, room_id)
+            except Exception as e:
+                logger.warning(f"Error cleaning up dead connection: {e}")
 
-            # Notify remaining clients of updated members list after cleanup
-            if room_id in self.room_states and room_id in self.active_connections:
-                try:
-                    # Send updated members list to remaining connections
-                    members_update = {
-                        "type": "user_left",
-                        "payload": {"members": self.room_states[room_id]["members"]}
-                    }
-                    for connection in self.active_connections[room_id]:
-                        try:
-                            await connection.send_json(members_update)
-                        except Exception:
-                            pass  # Don't recursively clean, we already identified dead ones
-                except Exception as e:
-                    logger.warning(f"Error sending members update: {e}")
+        # Tell whoever is left who is still here. Anyone found dead by this
+        # send is cleaned up by the next broadcast.
+        if room_id in self.room_states and room_id in self.active_connections:
+            await self._send_to_all(
+                list(self.active_connections[room_id]),
+                json.dumps({"type": "user_left",
+                            "payload": {"members": self.room_states[room_id]["members"]}}),
+                room_id)
+
+    async def _send_to_all(self, connections: List[WebSocket], text: str,
+                           room_id: str) -> List[WebSocket]:
+        """Send to every connection at once; returns the ones that are gone.
+
+        One after another, a member whose connection had stalled — a phone
+        that lost its signal — held the message back from everyone behind
+        them, and the heartbeat of every other room with it.
+        """
+        async def send(connection: WebSocket) -> bool:
+            try:
+                await asyncio.wait_for(connection.send_text(text), ROOM_SEND_TIMEOUT_SECONDS)
+                return True
+            except asyncio.TimeoutError:
+                logger.warning(f"Closing a stalled connection in room {room_id}")
+                self._close_stalled(connection)
+            except Exception as e:
+                logger.warning(f"Failed to send to connection in room {room_id}: {e}")
+            return False
+
+        delivered = await asyncio.gather(*(send(connection) for connection in connections))
+        return [connection for connection, ok in zip(connections, delivered) if not ok]
+
+    def _close_stalled(self, connection: WebSocket) -> None:
+        """Close a connection that stopped reading, without waiting for it.
+
+        Dropping it from the room alone would leave its page open, believing
+        it is connected and never hearing from the room again. Closed, it
+        reconnects and is sent the current state.
+        """
+        async def close() -> None:
+            try:
+                await connection.close(code=ROOM_CLOSE_STALLED, reason="Connection stalled")
+            except Exception as e:
+                logger.debug(f"Stalled connection did not close cleanly: {e}")
+
+        task = asyncio.create_task(close())
+        self._closing.add(task)
+        task.add_done_callback(self._closing.discard)
 
     async def broadcast_queue(self, room_id: str) -> None:
         """Tell the room its queue and which entry is playing."""

@@ -12,6 +12,7 @@ from services.cache import (
     cache_cleanup_task,
     make_room,
     release_room,
+    store_segment,
 )
 from services.resolver import _extract_stream_url
 
@@ -27,5 +28,6 @@ __all__ = [
     "cache_cleanup_task",
     "make_room",
     "release_room",
+    "store_segment",
     "_extract_stream_url",
 ]

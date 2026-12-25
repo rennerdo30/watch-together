@@ -250,6 +250,7 @@ Data is stored in `./data/` (mapped via Docker volume):
 ```
 data/
 ├── watchtogether.db   # Rooms, format cache, extension tokens, user settings
+├── watchtogether.db-* # Its write-ahead log; back up and move it with the .db
 ├── cache/             # Segment cache
 └── yt_dlp_cache/      # yt-dlp download cache
 ```

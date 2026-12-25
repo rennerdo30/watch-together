@@ -807,7 +807,7 @@ class TestAFullCacheEvictsInsteadOfRefusing:
             os.utime(body, (when, when))
         return body
 
-    def test_room_is_made_by_evicting_the_oldest(self, cache_dir, monkeypatch):
+    async def test_room_is_made_by_evicting_the_oldest(self, cache_dir, monkeypatch):
         import services.cache as cache_module
 
         monkeypatch.setattr(cache_module, "MAX_CACHE_SIZE_BYTES", 300)
@@ -816,32 +816,32 @@ class TestAFullCacheEvictsInsteadOfRefusing:
         middle = self.fill(cache_dir, "seg_b_0-99", 100, age_seconds=200)
         newest = self.fill(cache_dir, "seg_c_0-99", 100, age_seconds=100)
 
-        assert cache_module.make_room(100) is True
+        assert await cache_module.make_room(100) is True
 
         assert not oldest.exists(), "a full cache refused to evict"
         assert not (cache_dir / "seg_a_0-99.meta").exists()
         assert middle.exists() and newest.exists()
 
-    def test_an_uncrowded_cache_evicts_nothing(self, cache_dir, monkeypatch):
+    async def test_an_uncrowded_cache_evicts_nothing(self, cache_dir, monkeypatch):
         import services.cache as cache_module
 
         monkeypatch.setattr(cache_module, "MAX_CACHE_SIZE_BYTES", 1000)
         kept = self.fill(cache_dir, "seg_a_0-99", 100)
 
-        assert cache_module.make_room(100) is True
+        assert await cache_module.make_room(100) is True
         assert kept.exists()
 
-    def test_a_body_larger_than_the_whole_budget_is_refused(self, cache_dir, monkeypatch):
+    async def test_a_body_larger_than_the_whole_budget_is_refused(self, cache_dir, monkeypatch):
         """Admitting it would evict the entire cache for one entry."""
         import services.cache as cache_module
 
         monkeypatch.setattr(cache_module, "MAX_CACHE_SIZE_BYTES", 300)
         kept = self.fill(cache_dir, "seg_a_0-99", 100)
 
-        assert cache_module.make_room(5_000) is False
+        assert await cache_module.make_room(5_000) is False
         assert kept.exists()
 
-    def test_admitted_bytes_are_reserved_against_the_budget(self, cache_dir, monkeypatch):
+    async def test_admitted_bytes_are_reserved_against_the_budget(self, cache_dir, monkeypatch):
         """Writes land faster than the size is re-measured.
 
         Without a reservation every caller inside one measurement window
@@ -854,15 +854,15 @@ class TestAFullCacheEvictsInsteadOfRefusing:
         self.fill(cache_dir, "seg_a_0-99", 100)
 
         # First call measures 100 on disk and reserves 100 more.
-        assert cache_module.make_room(100) is True
+        assert await cache_module.make_room(100) is True
         assert cache_module.get_current_cache_size() == 200
 
         # A second call within the same window sees the reservation rather
         # than re-reading the unchanged directory.
-        assert cache_module.make_room(100) is True
+        assert await cache_module.make_room(100) is True
         assert cache_module.get_current_cache_size() == 300
 
-    def test_eviction_publishes_what_it_left_behind(self, cache_dir, monkeypatch):
+    async def test_eviction_publishes_what_it_left_behind(self, cache_dir, monkeypatch):
         import services.cache as cache_module
 
         monkeypatch.setattr(cache_module, "MAX_CACHE_SIZE_BYTES", 300)
@@ -870,13 +870,13 @@ class TestAFullCacheEvictsInsteadOfRefusing:
         for name, age in (("seg_a_0-99", 300), ("seg_b_0-99", 200), ("seg_c_0-99", 100)):
             self.fill(cache_dir, name, 100, age_seconds=age)
 
-        assert cache_module.make_room(100) is True
+        assert await cache_module.make_room(100) is True
 
         # One entry evicted, one reserved: 200 on disk plus 100 admitted.
         assert cache_module.measure_cache_size() == 200
         assert cache_module.get_current_cache_size() == 300
 
-    def test_a_partial_download_is_not_counted_or_evicted(self, cache_dir, monkeypatch):
+    async def test_a_partial_download_is_not_counted_or_evicted(self, cache_dir, monkeypatch):
         import services.cache as cache_module
 
         monkeypatch.setattr(cache_module, "MAX_CACHE_SIZE_BYTES", 300)
@@ -887,7 +887,7 @@ class TestAFullCacheEvictsInsteadOfRefusing:
         self.fill(cache_dir, "seg_b_0-99", 100, age_seconds=200)
         self.fill(cache_dir, "seg_c_0-99", 100, age_seconds=100)
 
-        cache_module.make_room(100)
+        await cache_module.make_room(100)
 
         assert in_progress.exists(), "a download still in flight was evicted"
 
@@ -986,14 +986,14 @@ class TestFailedWritesReturnTheirReservation:
     again — the very failure eviction was added to remove.
     """
 
-    def test_release_returns_reserved_bytes(self, monkeypatch, tmp_path):
+    async def test_release_returns_reserved_bytes(self, monkeypatch, tmp_path):
         import services.cache as cache_module
 
         monkeypatch.setattr(cache_module, "CACHE_DIR", str(tmp_path))
         monkeypatch.setattr(cache_module, "MAX_CACHE_SIZE_BYTES", 1000)
         monkeypatch.setattr(cache_module, "_cache_size_measurement", (0, 0.0))
 
-        assert cache_module.make_room(400) is True
+        assert await cache_module.make_room(400) is True
         assert cache_module.get_current_cache_size() == 400
 
         cache_module.release_room(400)
@@ -1006,7 +1006,7 @@ class TestFailedWritesReturnTheirReservation:
         cache_module.release_room(500)
         assert cache_module.get_current_cache_size() == 0
 
-    def test_repeated_aborts_do_not_exhaust_the_budget(self, monkeypatch, tmp_path):
+    async def test_repeated_aborts_do_not_exhaust_the_budget(self, monkeypatch, tmp_path):
         """The production shape: many reservations, no files."""
         import services.cache as cache_module
 
@@ -1019,7 +1019,7 @@ class TestFailedWritesReturnTheirReservation:
         # the reservation returned each time, admission never fails; with
         # a leak, the third write is already refused.
         for _ in range(50):
-            assert cache_module.make_room(400) is True, (
+            assert await cache_module.make_room(400) is True, (
                 "phantom reservations from aborted writes filled the budget")
             cache_module.release_room(400)
 

@@ -1,8 +1,10 @@
 """
 Caching services for video formats and segments.
 """
+import contextlib
 import os
 import time
+import uuid
 import hashlib
 import shutil
 import asyncio
@@ -11,7 +13,6 @@ import json
 import re
 from typing import Dict, Tuple, Optional
 from urllib.parse import urlparse, parse_qs
-import aiofiles
 
 from collections import OrderedDict
 from collections.abc import Iterator
@@ -327,7 +328,13 @@ async def cleanup_active_content():
         for k in stale:
             del _active_content[k]
 
-def make_room(needed_bytes: int) -> bool:
+
+# Held while the cache directory is scanned or trimmed, so concurrent writes
+# share one pass over it instead of each starting their own.
+_make_room_lock = asyncio.Lock()
+
+
+async def make_room(needed_bytes: int) -> bool:
     """Evict oldest entries until `needed_bytes` fits inside the budget.
 
     The write path used to simply stop caching once the budget was
@@ -338,13 +345,16 @@ def make_room(needed_bytes: int) -> bool:
 
     Eviction frees a whole batch rather than just enough for this one
     body, so the directory scan is amortised over many writes instead of
-    repeating for every segment.
+    repeating for every segment. The scan and the deletes run in a thread:
+    a warm cache holds thousands of files, and every room's heartbeat and
+    every other transfer share this event loop.
     """
     if needed_bytes > MAX_CACHE_SIZE_BYTES:
         return False
 
-    size = get_current_cache_size()
-    if size + needed_bytes <= MAX_CACHE_SIZE_BYTES:
+    size, measured_at = _cache_size_measurement
+    if (time.time() - measured_at < CACHE_SIZE_MEASURE_TTL_SECONDS
+            and size + needed_bytes <= MAX_CACHE_SIZE_BYTES):
         # Reserve the space. Writes land far faster than the measurement is
         # refreshed, so without this every caller inside one measurement
         # window sees the same stale total and the budget is never reached.
@@ -353,7 +363,20 @@ def make_room(needed_bytes: int) -> bool:
         _publish_cache_size(size + needed_bytes)
         return True
 
-    target = MAX_CACHE_SIZE_BYTES - max(needed_bytes, CACHE_EVICTION_BATCH_BYTES)
+    async with _make_room_lock:
+        size = await asyncio.to_thread(get_current_cache_size)
+        if size + needed_bytes > MAX_CACHE_SIZE_BYTES:
+            target = MAX_CACHE_SIZE_BYTES - max(needed_bytes, CACHE_EVICTION_BATCH_BYTES)
+            freed = await asyncio.to_thread(_evict_oldest, size - target)
+            # Other transfers may have reserved or released space meanwhile.
+            size = max(0, _cache_size_measurement[0] - freed)
+        fits = size + needed_bytes <= MAX_CACHE_SIZE_BYTES
+        _publish_cache_size(size + needed_bytes if fits else size)
+        return fits
+
+
+def _evict_oldest(bytes_to_free: int) -> int:
+    """Delete the oldest entries until `bytes_to_free` are gone; returns bytes freed."""
     entries = []
     try:
         for name in os.listdir(CACHE_DIR):
@@ -368,36 +391,74 @@ def make_room(needed_bytes: int) -> bool:
                 entries.append((stat.st_mtime, stat.st_size, path))
     except OSError as exc:
         logger.warning(f"Could not scan the cache to make room: {exc}")
-        return False
+        return 0
 
     entries.sort(key=lambda entry: entry[0])
     freed = 0
     evicted = 0
     for _mtime, entry_size, path in entries:
-        if size - freed <= target:
+        if freed >= bytes_to_free:
             break
         try:
             os.remove(path)
-            # The sidecar goes with its body; either half alone is unusable
-            # and still occupies the budget.
-            meta = path + '.meta'
-            if os.path.exists(meta):
-                os.remove(meta)
             freed += entry_size
             evicted += 1
+            # The sidecar goes with its body; either half alone is unusable
+            # and still occupies the budget.
+            os.remove(path + '.meta')
         except OSError:
             continue
 
-    remaining = max(0, size - freed)
     if evicted:
         logger.info(
             f"Evicted {evicted} cache entries ({freed / 1024 / 1024:.1f} MB) "
             f"to make room")
-    if remaining + needed_bytes > MAX_CACHE_SIZE_BYTES:
-        _publish_cache_size(remaining)
-        return False
-    _publish_cache_size(remaining + needed_bytes)
-    return True
+    return freed
+
+
+# Segment writes under way. Held onto because asyncio keeps only a weak
+# reference to a running task.
+_segment_writes: set[asyncio.Task] = set()
+
+
+async def store_segment(cache_path: str, chunks: list[bytes], meta: dict,
+                        reserved_bytes: int) -> None:
+    """Write a completed body and its sidecar to disk, off the event loop.
+
+    One thread hop for the whole segment. The caller may be cancelled the
+    moment its viewer has the last byte, which must not abandon the write
+    half way, so it finishes on its own.
+    """
+    async def write() -> None:
+        try:
+            await asyncio.to_thread(_write_segment, cache_path, chunks, meta)
+        except OSError as exc:
+            logger.warning(f"Could not store a segment on disk: {exc}")
+            release_room(reserved_bytes)
+
+    task = asyncio.create_task(write())
+    _segment_writes.add(task)
+    task.add_done_callback(_segment_writes.discard)
+    await asyncio.shield(task)
+
+
+def _write_segment(cache_path: str, chunks: list[bytes], meta: dict) -> None:
+    """Both halves are written under temporary names, then moved into place."""
+    unique = uuid.uuid4().hex
+    body_temp = f"{cache_path}.{unique}.tmp"
+    meta_temp = f"{cache_path}.{unique}.meta.tmp"
+    try:
+        with open(body_temp, 'wb') as body:
+            body.writelines(chunks)
+        with open(meta_temp, 'w', encoding='utf-8') as sidecar:
+            json.dump(meta, sidecar)
+        os.replace(body_temp, cache_path)
+        os.replace(meta_temp, cache_path + '.meta')
+    except OSError:
+        for leftover in (body_temp, meta_temp):
+            with contextlib.suppress(OSError):
+                os.remove(leftover)
+        raise
 
 
 def parse_range_header(range_header: str) -> Tuple[int, int | None]:
@@ -593,6 +654,101 @@ def clear_disk_cache() -> dict:
     return {"removed": removed, "freed_bytes": freed_bytes}
 
 
+def _sweep_cache() -> int:
+    """Drop expired and unusable entries and trim to the budget; returns the size left.
+
+    Runs in a thread: it stats every file in the cache directory.
+    """
+    current_time = time.time()
+    total_size = 0
+    files = []
+
+    # 1. Scan files and remove expired. Concurrent eviction by
+    # make_room() can delete any entry between listdir() and stat()/
+    # remove(), so a vanished file is normal and must not abort the
+    # rest of the pass.
+    if os.path.exists(CACHE_DIR):
+        for f in os.listdir(CACHE_DIR):
+            path = os.path.join(CACHE_DIR, f)
+            try:
+                if f.endswith(".tmp"):  # Clean up stale temp files
+                    if current_time - os.path.getmtime(path) > STALE_TEMP_FILE_SECONDS:
+                        os.remove(path)
+                        logger.info(f"Removed abandoned partial download: {f}")
+                    continue
+
+                # Sidecars are handled with the body they describe, never
+                # on their own: expiring or evicting one half leaves an
+                # entry that can never be served but still takes space.
+                if f.endswith(".meta"):
+                    if not os.path.exists(path[:-len(".meta")]):
+                        os.remove(path)
+                        logger.info(f"Removed orphaned cache metadata: {f}")
+                    continue
+
+                if not os.path.isfile(path):
+                    continue
+
+                stat = os.stat(path)
+
+                # A body whose metadata is gone cannot describe its own
+                # range, so the read path will not use it.
+                if not os.path.exists(path + ".meta"):
+                    os.remove(path)
+                    logger.info(f"Removed cache body with no metadata: {f}")
+                    continue
+
+                # Extract URL hash from filename for adaptive TTL.
+                # Filename format: seg_<hash>_<range>[_u<identity>]
+                url_hash = None
+                if f.startswith('seg_'):
+                    parts = f.split('_')
+                    if len(parts) >= 2:
+                        url_hash = parts[1]
+
+                # Adaptive TTL: double TTL for actively watched content
+                effective_ttl = CACHE_TTL_SECONDS
+                if url_hash and is_content_active(url_hash):
+                    effective_ttl = CACHE_TTL_SECONDS * 2
+
+                # Remove if older than effective TTL
+                if current_time - stat.st_mtime > effective_ttl:
+                    os.remove(path)
+                    logger.info(f"Removed expired cache file: {f}")
+                    if os.path.exists(path + ".meta"):
+                        os.remove(path + ".meta")
+                else:
+                    files.append((stat.st_mtime, stat.st_size, path))
+                    total_size += stat.st_size
+            except FileNotFoundError:
+                continue
+
+    # 2. Enforce size limit (LRU-ish: delete oldest mtime)
+    if total_size > MAX_CACHE_SIZE_BYTES:
+        files.sort(key=lambda x: x[0])
+
+        bytes_to_free = total_size - MAX_CACHE_SIZE_BYTES
+        freed = 0
+
+        for _, size, path in files:
+            if freed >= bytes_to_free:
+                break
+
+            try:
+                os.remove(path)
+                freed += size
+                if os.path.exists(path + ".meta"):
+                    os.remove(path + ".meta")
+                logger.info(f"Evicted cache file: {os.path.basename(path)}")
+            except OSError:
+                pass
+
+        logger.info(f"Cache cleanup freed {freed / 1024 / 1024:.2f} MB")
+        total_size -= freed
+
+    return total_size
+
+
 async def cache_cleanup_task():
     """
     Background task to enforce cache limits (size and TTL).
@@ -603,92 +759,7 @@ async def cache_cleanup_task():
     while True:
         await asyncio.sleep(120)  # Run every 2 minutes
         try:
-            current_time = time.time()
-            total_size = 0
-            files = []
-
-            # 1. Scan files and remove expired. Concurrent eviction by
-            # make_room() can delete any entry between listdir() and stat()/
-            # remove(), so a vanished file is normal and must not abort the
-            # rest of the pass.
-            if os.path.exists(CACHE_DIR):
-                for f in os.listdir(CACHE_DIR):
-                    path = os.path.join(CACHE_DIR, f)
-                    try:
-                        if f.endswith(".tmp"):  # Clean up stale temp files
-                            if current_time - os.path.getmtime(path) > STALE_TEMP_FILE_SECONDS:
-                                os.remove(path)
-                                logger.info(f"Removed abandoned partial download: {f}")
-                            continue
-
-                        # Sidecars are handled with the body they describe, never
-                        # on their own: expiring or evicting one half leaves an
-                        # entry that can never be served but still takes space.
-                        if f.endswith(".meta"):
-                            if not os.path.exists(path[:-len(".meta")]):
-                                os.remove(path)
-                                logger.info(f"Removed orphaned cache metadata: {f}")
-                            continue
-
-                        if not os.path.isfile(path):
-                            continue
-
-                        stat = os.stat(path)
-
-                        # A body whose metadata is gone cannot describe its own
-                        # range, so the read path will not use it.
-                        if not os.path.exists(path + ".meta"):
-                            os.remove(path)
-                            logger.info(f"Removed cache body with no metadata: {f}")
-                            continue
-
-                        # Extract URL hash from filename for adaptive TTL.
-                        # Filename format: seg_<hash>_<range>[_u<identity>]
-                        url_hash = None
-                        if f.startswith('seg_'):
-                            parts = f.split('_')
-                            if len(parts) >= 2:
-                                url_hash = parts[1]
-
-                        # Adaptive TTL: double TTL for actively watched content
-                        effective_ttl = CACHE_TTL_SECONDS
-                        if url_hash and is_content_active(url_hash):
-                            effective_ttl = CACHE_TTL_SECONDS * 2
-
-                        # Remove if older than effective TTL
-                        if current_time - stat.st_mtime > effective_ttl:
-                            os.remove(path)
-                            logger.info(f"Removed expired cache file: {f}")
-                            if os.path.exists(path + ".meta"):
-                                os.remove(path + ".meta")
-                        else:
-                            files.append((stat.st_mtime, stat.st_size, path))
-                            total_size += stat.st_size
-                    except FileNotFoundError:
-                        continue
-
-            # 2. Enforce size limit (LRU-ish: delete oldest mtime)
-            if total_size > MAX_CACHE_SIZE_BYTES:
-                files.sort(key=lambda x: x[0])
-                
-                bytes_to_free = total_size - MAX_CACHE_SIZE_BYTES
-                freed = 0
-                
-                for _, size, path in files:
-                    if freed >= bytes_to_free:
-                        break
-                    
-                    try:
-                        os.remove(path)
-                        freed += size
-                        if os.path.exists(path + ".meta"):
-                            os.remove(path + ".meta")
-                        logger.info(f"Evicted cache file: {os.path.basename(path)}")
-                    except OSError:
-                        pass
-                
-                logger.info(f"Cache cleanup freed {freed / 1024 / 1024:.2f} MB")
-                total_size -= freed
+            total_size = await asyncio.to_thread(_sweep_cache)
 
             # This scan is authoritative and just finished, so publish it
             # rather than leaving the proxy to re-measure. Getting it wrong
@@ -703,7 +774,7 @@ async def cache_cleanup_task():
 
             # Bound yt-dlp's preprocessed player cache on disk
             from services.resolver import prune_ytdlp_cache
-            prune_ytdlp_cache()
+            await asyncio.to_thread(prune_ytdlp_cache)
 
             # Clean stale active content tracking entries
             await cleanup_active_content()

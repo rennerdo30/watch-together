@@ -15,7 +15,7 @@
  * next segment, which is what this controller does.
  */
 
-import Hls, { type LevelDetails, type StreamController } from 'hls.js';
+import type { default as HlsEngine, LevelDetails, StreamController } from 'hls.js';
 
 /** How close to the end of buffered media the playhead counts as standing at it. */
 const BUFFER_TOLERANCE_SECONDS = 0.1;
@@ -76,8 +76,11 @@ interface SynchronizingController {
  * renames it is caught before release. Should one reach a browser anyway,
  * the stock controller is used and the console says why: the replay loop
  * comes back, but every other HLS video still plays.
+ *
+ * hls.js is handed in by the caller, which loads it on demand: importing it
+ * here would put it in the page of every viewer.
  */
-export function edgeWaitingStreamController(): typeof StreamController {
+export function edgeWaitingStreamController(Hls: typeof HlsEngine): typeof StreamController {
     const Base = Hls.DefaultConfig.streamController;
     const synchronize = (Base.prototype as unknown as Partial<SynchronizingController>).synchronizeToLiveEdge;
     if (typeof synchronize !== 'function') {

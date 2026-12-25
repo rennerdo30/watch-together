@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   ArrowUpDown,
   CirclePause,
@@ -84,7 +85,9 @@ function ActivityRow({ event }: { event: RoomActivityEvent }) {
   );
 }
 
-export function RoomLog({ events }: { events: RoomActivityEvent[] }) {
+// Memoised: the page around it re-renders every second a video plays, and
+// formatting two dates for each of 200 rows is most of what that would cost.
+export const RoomLog = memo(function RoomLog({ events }: { events: RoomActivityEvent[] }) {
   return (
     <section aria-labelledby="room-log-heading" className="flex h-full min-h-0 flex-col">
       {/* The tab already says "Log"; the header only says what the list holds. */}
@@ -106,4 +109,4 @@ export function RoomLog({ events }: { events: RoomActivityEvent[] }) {
       </div>
     </section>
   );
-}
+});
