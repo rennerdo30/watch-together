@@ -27,9 +27,6 @@ updates:
       # typescript-eslint@8.x declares peerDependency typescript >=4.8.4 <6.1.0
       - dependency-name: "typescript"
         versions: [">=7.0.0"]
-      # @websr/websr 0.1.x removed src/ and weights/ required by frontend/scripts/build-upscaling.mjs
-      - dependency-name: "@websr/websr"
-        versions: [">=0.1.0"]
 
   - package-ecosystem: "pip"
     directory: "/backend"

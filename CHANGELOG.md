@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Video enhancement picks a better model when the GPU has room
+
+- Enhancement used the smallest neural model on every device. It now starts
+  there, measures it, and moves up to the medium and (for animation, up to 720p)
+  large model while they fit the time between frames. On test clips that gave
+  about 3 to 5 more VMAF points than before. One that turns out too slow is
+  taken back.
+- WebSR is updated to 0.2.0, using its published bundle. The new package has no
+  model files; the ones in use are kept in the repository and checked against
+  their checksums at build time.
+
 ### One viewer no longer waits for another's connection, or for the disk
 
 - A room message is sent to every member at once. It used to go to one after
@@ -34,8 +45,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   5.4.0, lucide-react 1.96.0, Tailwind 4.3.5, tailwind-merge 3.7.3,
   ESLint 10.17.0, typescript-eslint 8.77.0, Playwright 1.66.1; `npm audit`
   is clean. TypeScript stays at 6.0.3 (typescript-eslint 8.77 supports only
-  `<6.1`) and WebSR at 0.0.16 (0.2.0 ships neither the TypeScript source
-  nor the model weights the upscaling build bundles).
+  `<6.1`).
 - Backend: FastAPI 0.168.4, Starlette 1.11.2, Pydantic 2.14.4, Uvicorn
   0.58.0, idna 3.22, yt-dlp 2026.12.12, curl_cffi 0.17.1, httpx 0.29.0,
   websockets 17.4, anyio 4.16.0, pytest-asyncio 1.5.0.

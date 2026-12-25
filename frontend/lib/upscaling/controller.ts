@@ -1,4 +1,4 @@
-import { ASSET_ROOT, ContentSelection, RenderBudget, neuralFits, outputSize, type ContentMode, type UpscaleMode } from './policy';
+import { ASSET_ROOT, ContentSelection, NetworkLadder, RenderBudget, neuralFits, outputSize, type ContentMode, type UpscaleMode } from './policy';
 import { LocalWorker } from './worker-client';
 import { SpatialRenderer } from './spatial';
 import { CONTENTION_PROBE_MS, GPU_BUSY_MESSAGE, GpuContention } from '@/lib/gpu-contention';
@@ -32,6 +32,9 @@ export class EnhancementController {
   private allowNeural = true;
   private stopped = false;
   private budget = new RenderBudget();
+  private ladder = new NetworkLadder();
+  /** The picture size `ladder` was measured at. */
+  private ladderSize = '';
   /** Learns this renderer's idle cost from its first frames. */
   private contention = new GpuContention();
   private nextProbe = 0;
@@ -242,8 +245,14 @@ export class EnhancementController {
         bitmap = new VideoFrame(this.video);
         if (this.disposed || epoch !== this.epoch) return;
         // Ownership is transferred. The worker closes every submitted frame.
-        const key = `${bitmap.displayWidth}:${bitmap.displayHeight}:${this.content}`;
-        const result = await renderer.request({ type: 'render', frame: bitmap, mode: this.content }, [bitmap], key === this.neuralKey ? 1500 : 20_000);
+        const pictureSize = `${bitmap.displayWidth}:${bitmap.displayHeight}`;
+        if (pictureSize !== this.ladderSize) { this.ladder.reset(); this.ladderSize = pictureSize; }
+        this.ladder.fit(this.content);
+        const key = `${pictureSize}:${this.content}:${this.ladder.size}`;
+        // Another network has another cost; what was learned about the last one is void.
+        if (key !== this.neuralKey && !probing) { this.contention.rebase(); this.budget = new RenderBudget(); }
+        const result = await renderer.request({ type: 'render', frame: bitmap, mode: this.content, size: this.ladder.size },
+          [bitmap], key === this.neuralKey ? 1500 : 20_000);
         this.neuralKey = key;
         changed = result.changed ?? false;
       } else await renderer.render(this.video, size.width, size.height, this.content === 'animation');
@@ -261,9 +270,12 @@ export class EnhancementController {
       }
       // Slow because the GPU is shared is no reason to give up the neural model.
       if (!changed && !this.video.paused && !this.contention.slowerThanIdle && this.budget.observe(elapsed, this.frameInterval)) {
-        if (renderer instanceof LocalWorker) this.degrade();
+        if (renderer instanceof LocalWorker) { if (!this.ladder.stepDown()) this.degrade(); }
         else this.fail('Enhancement paused to keep playback smooth. Turn Off and on to retry.');
         return;
+      }
+      if (renderer instanceof LocalWorker && !changed && !probing && !this.video.paused && !this.contention.slowerThanIdle) {
+        this.ladder.observe(elapsed, this.frameInterval, this.video.videoWidth * this.video.videoHeight, this.content);
       }
       // Never cover a seek, a native presentation mode, or moving video with
       // an old frame produced by a slow initialization/inference.
