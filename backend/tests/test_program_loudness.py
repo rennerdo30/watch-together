@@ -65,7 +65,7 @@ class RangeOrigin:
         self.body = body
         self.ranges = []
 
-    async def __call__(self, client, url, headers=None, max_redirects=0):
+    async def __call__(self, client, url, headers=None, **_):
         match = re.fullmatch(r"bytes=(\d+)-(\d+)", (headers or {}).get("Range", ""))
         assert match, "every request for the stream must be ranged"
         start, end = int(match[1]), min(int(match[2]), len(self.body) - 1)
@@ -114,12 +114,12 @@ async def test_the_whole_stream_is_measured_not_just_its_opening(monkeypatch):
     monkeypatch.setattr(program_loudness, "open_upstream_stream", origin)
     monkeypatch.setattr(program_loudness, "LOUDNESS_FETCH_CHUNK_BYTES", 200_000)
 
-    lufs = await program_loudness.measure(object(), AUDIO_URL, None)
+    lufs = await program_loudness.measure(object(), AUDIO_URL)
 
     monkeypatch.setattr(program_loudness, "open_upstream_stream", RangeOrigin(fragmented_audio([(20, -30)])))
-    opening = await program_loudness.measure(object(), AUDIO_URL, None)
+    opening = await program_loudness.measure(object(), AUDIO_URL)
     monkeypatch.setattr(program_loudness, "open_upstream_stream", RangeOrigin(fragmented_audio([(100, -6)])))
-    loud_part = await program_loudness.measure(object(), AUDIO_URL, None)
+    loud_part = await program_loudness.measure(object(), AUDIO_URL)
 
     assert lufs is not None and opening is not None and loud_part is not None
     assert abs(lufs - loud_part) < 1.5, (lufs, loud_part)
@@ -133,7 +133,7 @@ async def test_the_whole_stream_is_measured_not_just_its_opening(monkeypatch):
 async def test_a_stream_is_measured_once_however_many_ask(monkeypatch):
     calls = []
 
-    async def measure(client, url, owner):
+    async def measure(client, url):
         calls.append(url)
         await asyncio.sleep(0.05)
         return -14.0
@@ -161,7 +161,7 @@ async def test_an_unreachable_or_refused_origin_is_no_measurement_not_an_error(m
 async def test_a_failure_is_not_remembered(monkeypatch):
     outcomes = [program_loudness.LoudnessUnavailable("403"), -20.0]
 
-    async def measure(client, url, owner):
+    async def measure(client, url):
         outcome = outcomes.pop(0)
         if isinstance(outcome, Exception):
             raise outcome
@@ -179,7 +179,7 @@ def test_the_endpoint_answers_for_a_resolved_video(monkeypatch):
     async def cached(url):
         return video if url == video["original_url"] else None
 
-    async def measure(client, url, owner):
+    async def measure(client, url):
         return -12.5
 
     monkeypatch.setattr(main_module, "get_cached_format", cached)
@@ -199,7 +199,7 @@ def test_a_long_measurement_answers_pending_and_finishes_for_the_next_request(mo
     async def cached(url):
         return video
 
-    async def measure(client, url, owner):
+    async def measure(client, url):
         while not release:
             await asyncio.sleep(0.01)
         return -16.0
@@ -238,13 +238,13 @@ async def test_ffmpeg_runs_single_threaded_and_niced(monkeypatch):
         captured["kwargs"] = kwargs
         return FakeProcess()
 
-    async def fake_read_stream(client, url, owner, write):
+    async def fake_read_stream(client, url, write):
         await write(b"audio")
         return 5
 
     monkeypatch.setattr(program_loudness.asyncio, "create_subprocess_exec", fake_exec)
     monkeypatch.setattr(program_loudness, "read_stream", fake_read_stream)
-    assert await program_loudness.measure(object(), AUDIO_URL, None) == -18.5
+    assert await program_loudness.measure(object(), AUDIO_URL) == -18.5
     args = captured["args"]
     idx = args.index("-threads")
     assert args[idx + 1] == "1"

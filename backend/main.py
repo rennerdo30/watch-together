@@ -66,9 +66,11 @@ from services import inflight
 from services.gvs_range import rewrite_range, is_whole_file_grab
 from services.upstream import (
     UnsafeUpstreamError, request_kwargs,
-    open_upstream_stream, resolve_upstream,
+    open_upstream_stream,
 )
-from services.user_cookies import choose_cookie_source, cookie_file, get_cookie_header, is_shareable
+from services import user_cookies
+from services.http_client import private_client
+from services.user_cookies import choose_cookie_source, cookie_file, is_shareable
 from services.manifest import build_manifest_for_formats, manifest_formats, probe_formats, ManifestError, proxied_url
 from services import buffer_status, prewarm
 from services.metrics import (
@@ -109,6 +111,10 @@ from services.geoip import geoip
 from services.share_relay import RelayRefused, relay as share_relay
 from services.ytdlp_updater import updater as ytdlp_updater
 
+# What the media proxy may label its answers as; see the middleware below.
+PROXY_MEDIA_TYPES = re.compile(
+    r"(video/|audio/|image/(?!svg)|text/vtt|application/(json|mp4|dash\+xml|ttml\+xml|vnd\.apple\.mpegurl|x-mpegurl|octet-stream)\b)",
+    re.IGNORECASE)
 # Endpoints whose error responses must never be stored by any cache.
 ERROR_NO_STORE_PATHS = frozenset({"/api/proxy", "/api/dash-manifest", "/api/segment-spans", "/api/loudness"})
 
@@ -131,8 +137,7 @@ def _warm_skip_destination(video_data: dict, seconds: float) -> None:
     # speculative fetch the thing that opens the connection pool.
     if _proxy_client is None:
         return
-    prewarm.warm_position(_proxy_client, video_data, seconds,
-                          identity=video_data.get(stream_owner.RESOLVED_BY_KEY))
+    prewarm.warm_position(_proxy_client, video_data, seconds)
 
 
 sponsor_skipper.prewarm = _warm_skip_destination
@@ -142,6 +147,10 @@ sponsor_skipper.prewarm = _warm_skip_destination
 # tell a player's ranged request apart from an intermediary rewriting it.
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(level=getattr(logging, LOG_LEVEL, logging.INFO))
+# At DEBUG these print every header, session cookies included, or every SQL
+# parameter, extension tokens included.
+for _library in ("httpx", "httpcore", "hpack", "websockets", "aiosqlite"):
+    logging.getLogger(_library).setLevel(logging.WARNING)
 attach_persistent_log(PERSISTENT_LOG_FILE, PERSISTENT_LOG_MAX_BYTES, PERSISTENT_LOG_BACKUPS)
 logger = logging.getLogger(__name__)
 
@@ -182,13 +191,14 @@ def check_single_worker() -> None:
         )
 
 
-async def fetch_upstream_body(client: httpx.AsyncClient, url: str, headers: dict) -> tuple[httpx.Response, str]:
+async def fetch_upstream_body(client: httpx.AsyncClient, url: str, headers: dict,
+                              identity: Optional[str] = None) -> tuple[httpx.Response, str]:
     """Fetch a small upstream resource (a manifest) in full.
 
     Uses the same validation and IP pinning as segment streaming, then
     reads the body so callers can rewrite it.
     """
-    response, pinned = await open_upstream_stream(client, url, headers)
+    response, pinned = await open_upstream_stream(client, url, headers, identity=identity)
     try:
         await response.aread()
         return response, pinned.url
@@ -301,11 +311,7 @@ async def _prepare_queued_video(video_data: dict, room_id: str) -> Optional[dict
         return source
 
     stream_owner.remember(source)
-    identity = source.get(stream_owner.RESOLVED_BY_KEY)
     headers = {"User-Agent": DEFAULT_USER_AGENT, "Referer": "https://www.youtube.com/"}
-    cookie_header = get_cookie_header(identity, video_formats[0]["url"]) if identity else None
-    if cookie_header:
-        headers["Cookie"] = cookie_header
 
     wanted = len(video_formats) + len(audio_formats)
     probed = await probe_formats(await get_proxy_client(),
@@ -638,6 +644,15 @@ async def errors_are_never_stored(request: Request, call_next):
     our server never saw again.
     """
     response = await call_next(request)
+    if request.url.path == "/api/proxy":
+        # Whatever a remote server answers comes from our own origin here. Only
+        # media keeps its type, and nothing may run as a page: a script on this
+        # origin could read the member's extension token and use their session.
+        content_type = response.headers.get("content-type", "")
+        if not PROXY_MEDIA_TYPES.match(content_type):
+            response.headers["Content-Type"] = "application/octet-stream"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
     if response.status_code >= 400 and request.url.path in ERROR_NO_STORE_PATHS:
         response.headers["Cache-Control"] = "private, no-store, no-transform"
         response.headers["CDN-Cache-Control"] = "no-store"
@@ -673,7 +688,7 @@ async def get_proxy_client():
     """
     global _proxy_client
     if _proxy_client is None:
-        _proxy_client = httpx.AsyncClient(
+        _proxy_client = private_client(
             follow_redirects=False,
             trust_env=False,
             timeout=httpx.Timeout(connect=10.0, read=300.0, write=10.0, pool=None),
@@ -757,11 +772,7 @@ def _schedule_manifest_probe(video: dict) -> None:
     async def _probe() -> None:
         try:
             stream_owner.remember(video)
-            identity = video.get(stream_owner.RESOLVED_BY_KEY)
             headers = {"User-Agent": DEFAULT_USER_AGENT, "Referer": "https://www.youtube.com/"}
-            cookie_header = get_cookie_header(identity, video_formats[0]["url"]) if identity else None
-            if cookie_header:
-                headers["Cookie"] = cookie_header
             await probe_formats(_proxy_client, video_formats + audio_formats, headers)
         except Exception as exc:
             logger.debug("Post-resolve manifest probe for %s failed: %s", original_url, exc)
@@ -882,11 +893,11 @@ async def _can_play_directly(video: dict, user_agent: Optional[str]) -> bool:
             "Referer": "https://www.youtube.com/",
             "Accept-Encoding": "identity",
         }
-        if owner and (cookie := get_cookie_header(owner, url)):
-            headers["Cookie"] = cookie
         if not playlist:
             headers["Range"] = "bytes=0-0"
-        response, pinned = await open_upstream_stream(client, url, headers)
+        page = video.get("original_url") or ""
+        may_carry = bool(owner) and user_cookies.belongs_to_page(owner, page, url)
+        response, pinned = await open_upstream_stream(client, url, headers, identity=owner if may_carry else None)
         try:
             if response.status_code not in (200, 206):
                 return False, None
@@ -983,7 +994,6 @@ async def _resolve_video(user_email: Optional[str], url: str, user_agent: str = 
     base_opts = {
         'quiet': False,
         'no_warnings': False,
-        'nocheckcertificate': True,
         'socket_timeout': 30,
         'http_headers': {
             'User-Agent': user_agent or 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
@@ -1173,14 +1183,18 @@ async def _resolve_video(user_email: Optional[str], url: str, user_agent: str = 
 # HLS/DASH Proxy
 # ============================================================================
 
-def _proxy_manifest_url(url: str, base_url: str, proxy_base: str, exit_id: Optional[str]) -> str:
+def _proxy_manifest_url(url: str, base_url: str, proxy_base: str, exit_id: Optional[str],
+                        playlist_url: Optional[str]) -> str:
     full_url = urljoin(base_url, url)
+    if playlist_url:
+        stream_owner.bind_child(full_url, playlist_url)
     if exit_id and is_youtube_url(full_url):
         stream_owner.bind_exit(full_url, exit_id)
     return f"{proxy_base}{quote(full_url, safe='')}"
 
 
-def rewrite_dash_manifest(content: str, base_url: str, proxy_base: str, exit_id: Optional[str] = None) -> str:
+def rewrite_dash_manifest(content: str, base_url: str, proxy_base: str, exit_id: Optional[str] = None,
+                          playlist_url: Optional[str] = None) -> str:
     """Rewrite URLs in DASH MPD manifest to go through our proxy.
 
     Handles:
@@ -1193,7 +1207,7 @@ def rewrite_dash_manifest(content: str, base_url: str, proxy_base: str, exit_id:
     def replace_baseurl(match):
         url = match.group(1).strip()
         if url and not url.startswith('data:'):
-            return f'<BaseURL>{_proxy_manifest_url(url, base_url, proxy_base, exit_id)}</BaseURL>'
+            return f'<BaseURL>{_proxy_manifest_url(url, base_url, proxy_base, exit_id, playlist_url)}</BaseURL>'
         return match.group(0)
 
     content = re.sub(r'<BaseURL>([^<]+)</BaseURL>', replace_baseurl, content)
@@ -1203,7 +1217,7 @@ def rewrite_dash_manifest(content: str, base_url: str, proxy_base: str, exit_id:
         attr_name = match.group(1)
         url = match.group(2)
         if url.startswith('http'):
-            return f'{attr_name}="{_proxy_manifest_url(url, base_url, proxy_base, exit_id)}"'
+            return f'{attr_name}="{_proxy_manifest_url(url, base_url, proxy_base, exit_id, playlist_url)}"'
         return match.group(0)
 
     # Handle media="url" and initialization="url" attributes
@@ -1215,7 +1229,8 @@ def rewrite_dash_manifest(content: str, base_url: str, proxy_base: str, exit_id:
     return content
 
 
-def rewrite_hls_manifest(content: str, base_url: str, proxy_base: str, exit_id: Optional[str] = None) -> str:
+def rewrite_hls_manifest(content: str, base_url: str, proxy_base: str, exit_id: Optional[str] = None,
+                         playlist_url: Optional[str] = None) -> str:
     """Rewrite URLs in HLS manifest to go through our proxy."""
     lines = content.split('\n')
     result = []
@@ -1231,12 +1246,12 @@ def rewrite_hls_manifest(content: str, base_url: str, proxy_base: str, exit_id: 
             if 'URI="' in line:
                 def replace_uri(match):
                     uri = match.group(1)
-                    return f'URI="{_proxy_manifest_url(uri, base_url, proxy_base, exit_id)}"'
+                    return f'URI="{_proxy_manifest_url(uri, base_url, proxy_base, exit_id, playlist_url)}"'
                 line = re.sub(r'URI="([^"]+)"', replace_uri, line)
             result.append(line)
             continue
 
-        result.append(_proxy_manifest_url(line, base_url, proxy_base, exit_id))
+        result.append(_proxy_manifest_url(line, base_url, proxy_base, exit_id, playlist_url))
 
     return '\n'.join(result)
 
@@ -1332,11 +1347,8 @@ async def dash_manifest(request: Request, url: str, room: str = None):
     # member's, not the requester's. With anyone else's cookies the CDN
     # refuses most renditions, each is silently dropped, and this member
     # ends up with a manifest of one or two qualities to "choose" from.
+    # Each probe looks its own address up (stream_owner.fetcher_for).
     stream_owner.remember(cached)
-    fetch_identity = cached.get(stream_owner.RESOLVED_BY_KEY, user_email)
-    cookie_header = get_cookie_header(fetch_identity, video_formats[0]["url"]) if fetch_identity else None
-    if cookie_header:
-        outgoing_headers["Cookie"] = cookie_header
 
     try:
         manifest = await build_manifest_for_formats(
@@ -1444,7 +1456,7 @@ async def playback_buffer_status(
         video_url = next((fmt["url"] for fmt in video_formats if fmt["id"] == video_track), None)
         audio_url = next((fmt["url"] for fmt in audio_formats if fmt["id"] == audio_track), None)
         if video_url and audio_url:
-            return {"seconds": await buffer_status.buffered_ahead((video_url, audio_url), t, user)}
+            return {"seconds": await buffer_status.buffered_ahead((video_url, audio_url), t)}
     return {"seconds": None}
 
 
@@ -1478,8 +1490,7 @@ async def segment_spans(
     urls = prewarm.choose_renditions(video, [(h, family)])
     spans = prewarm.spans_at(urls, t)
     if spans and _proxy_client is not None:
-        prewarm.warm_position(_proxy_client, video, t,
-                              identity=video.get(stream_owner.RESOLVED_BY_KEY), urls=urls)
+        prewarm.warm_position(_proxy_client, video, t, urls=urls)
     proxy_base = _proxy_base(request)
     return {"spans": [{"uri": proxied_url(stream_url, proxy_base), "start": start, "end": end}
                       for stream_url, start, end in spans]}
@@ -1647,15 +1658,11 @@ async def proxy_stream(
 
     # A stream URL a resolve produced is fetched with the cookies it was
     # signed for — the resolving member's — so every member gets the same
-    # bytes and shares one cache entry. Anything else is fetched with the
-    # caller's own cookies, and never another user's: content fetched with
-    # cookies is cached under that identity so it cannot be served to
-    # someone else from a shared entry.
-    fetcher = stream_owner.fetcher_for(url, user_email)
-    fetch_identity = fetcher.identity
-    if fetcher.cookie:
-        outgoing_headers["Cookie"] = fetcher.cookie
-    cache_identity = fetcher.cache_identity
+    # bytes and shares one cache entry. Anything else is fetched without
+    # cookies, the caller's own included: the room's video names the address,
+    # and another member may have set it. Content fetched with cookies is
+    # cached under that identity, apart from the shared entries.
+    cache_identity = stream_owner.fetcher_for(url).cache_identity
 
     base_client = await get_proxy_client()
     bound_exit = stream_owner.exit_of(url)
@@ -1678,15 +1685,16 @@ async def proxy_stream(
     try:
         if is_hls_manifest:
             logger.info(f"Proxying HLS manifest for {url[:100]}...")
-            response, source_url = await fetch_upstream_body(segment_client, url, outgoing_headers)
+            response, source_url = await fetch_upstream_body(
+                segment_client, url, outgoing_headers, cache_identity)
             if response.status_code >= 400:
                 return Response(content=response.text, status_code=response.status_code)
 
-            rewritten = rewrite_hls_manifest(response.text, source_url, proxy_base, bound_exit)
+            rewritten = rewrite_hls_manifest(response.text, source_url, proxy_base, bound_exit, url)
 
             # Initialize prefetch session and parse manifest for segment URLs
             is_audio = is_audio_url(url)
-            session = await get_or_create_session(url, is_audio=is_audio, identity=fetch_identity)
+            session = await get_or_create_session(url, is_audio=is_audio)
             await session.parse_hls_manifest(response.text, source_url)
 
             return Response(
@@ -1699,11 +1707,12 @@ async def proxy_stream(
             )
         elif is_dash_manifest:
             logger.info(f"Proxying DASH manifest for {url[:100]}...")
-            response, source_url = await fetch_upstream_body(segment_client, url, outgoing_headers)
+            response, source_url = await fetch_upstream_body(
+                segment_client, url, outgoing_headers, cache_identity)
             if response.status_code >= 400:
                 return Response(content=response.text, status_code=response.status_code)
 
-            rewritten = rewrite_dash_manifest(response.text, source_url, proxy_base, bound_exit)
+            rewritten = rewrite_dash_manifest(response.text, source_url, proxy_base, bound_exit, url)
             return Response(
                 content=rewritten,
                 media_type="application/dash+xml",
@@ -1734,7 +1743,7 @@ async def proxy_stream(
                 outgoing_headers.pop("Range", None)
 
             # Notify prefetcher about this segment request (triggers prefetch of next segments)
-            in_playlist = await notify_segment_for_url(url, identity=fetch_identity)
+            in_playlist = await notify_segment_for_url(url)
 
             # Check memory cache first (fastest). The key spans the whole
             # requested range: a 206 has to answer exactly what was asked
@@ -1750,7 +1759,7 @@ async def proxy_stream(
                 # Read ahead from the subsegment after this one. It never
                 # includes the bytes asked for here, so it cannot race this
                 # request for them.
-                prefetch_ahead(segment_client, url, range_start, fetch_identity)
+                prefetch_ahead(segment_client, url, range_start)
             finite_range = bool(range_header and range_end is not None
                                 and re.fullmatch(r'bytes=\d+-\d*', range_header))
             # A segment a playlist lists is asked for whole, by every member
@@ -1911,7 +1920,7 @@ async def proxy_stream(
             try:
                 upstream_started = time.monotonic()
                 r, pinned = await open_upstream_stream(
-                    segment_client, upstream_url, outgoing_headers)
+                    segment_client, upstream_url, outgoing_headers, identity=cache_identity)
                 upstream_ms = (time.monotonic() - upstream_started) * 1000
                 upstream_host = pinned.hostname
                 expected_bytes = int(r.headers.get("content-length", 0)) or None
@@ -1974,13 +1983,13 @@ async def proxy_stream(
                 if "mpegurl" in ctype:
                     content = await r.aread()
                     text = content.decode('utf-8', errors='replace')
-                    rewritten = rewrite_hls_manifest(text, pinned.url, proxy_base, bound_exit)
+                    rewritten = rewrite_hls_manifest(text, pinned.url, proxy_base, bound_exit, url)
                     return Response(content=rewritten, media_type="application/vnd.apple.mpegurl",
                                     headers={"Access-Control-Allow-Origin": "*", "Cache-Control": MANIFEST_CACHE_CONTROL})
                 elif "dash+xml" in ctype or "mpd" in ctype:
                     content = await r.aread()
                     text = content.decode('utf-8', errors='replace')
-                    rewritten = rewrite_dash_manifest(text, pinned.url, proxy_base, bound_exit)
+                    rewritten = rewrite_dash_manifest(text, pinned.url, proxy_base, bound_exit, url)
                     return Response(content=rewritten, media_type="application/dash+xml",
                                     headers={"Access-Control-Allow-Origin": "*", "Cache-Control": MANIFEST_CACHE_CONTROL})
 
@@ -2134,7 +2143,9 @@ async def proxy_stream(
     except UnsafeUpstreamError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as e:
-        logger.error(f"Proxy error for {url}: {e}")
+        # Only the kind of error: an HTTP library may quote the request.
+        failure = type(e).__name__
+        logger.error("Proxy error for %s: %s", url, failure)
         await proxy_metrics.record(
             host=parsed_url.hostname or "unknown",
             status=None,
@@ -2142,10 +2153,10 @@ async def proxy_stream(
             upstream_ms=0.0,
             transfer_ms=0.0,
             bytes_sent=0,
-            error=f"{type(e).__name__}: {e}",
+            error=failure,
             identity=user_email,
         )
-        raise HTTPException(status_code=500, detail=f"Proxy error: {e}")
+        raise HTTPException(status_code=500, detail="The source could not be fetched") from e
 
 
 # ============================================================================
@@ -2286,9 +2297,12 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str):
                 video_data = payload.get("video_data")
                 if video_data:
                     video_data["added_by"] = user_email
-                    if video_data.get("original_url"):
-                        stream_owner.sanitize_client_video(
-                            video_data, await get_cached_format(video_data["original_url"]))
+                    # Without an address too: the message must not say whose
+                    # cookies its streams are fetched with.
+                    original_url = video_data.get("original_url")
+                    stream_owner.sanitize_client_video(
+                        video_data, await get_cached_format(original_url) if original_url else None)
+                    if original_url:
                         await cache_format(video_data["original_url"], video_data, preserve_expiry=True)
 
                 next_v, queue, playing_index = await manager.prepend_to_queue(room_id, video_data)

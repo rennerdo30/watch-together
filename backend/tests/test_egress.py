@@ -234,7 +234,7 @@ class TestGeoBlockFallbackAndBoundExit:
                 return {"formats": []}
             return _fake_yt_info()
 
-        async def open_media(client, url, headers):
+        async def open_media(client, url, headers, **_):
             probed.append(headers.get("Range"))
             return httpx.Response(403 if direct_result == "media_refused" else 206), None
 
@@ -302,7 +302,7 @@ class TestGeoBlockFallbackAndBoundExit:
             async def direct_client():
                 return direct
 
-            async def open_media(client, url, headers):
+            async def open_media(client, url, headers, **_):
                 assert client is direct
                 calls.append((url, headers.get("Range")))
                 if url == master:

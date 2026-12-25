@@ -108,6 +108,7 @@ async def integrated_loudness(client: httpx.AsyncClient, video: Optional[dict]) 
     url = audio_url_of(video)
     if not url:
         return None
+    stream_owner.remember(video)
     key = stream_identity(url)
     if key in _results:
         _results.move_to_end(key)
@@ -115,17 +116,16 @@ async def integrated_loudness(client: httpx.AsyncClient, video: Optional[dict]) 
     task = _tasks.get(key)
     if task is None:
         task = asyncio.create_task(_measure_and_remember(
-            client, url, video.get(stream_owner.RESOLVED_BY_KEY), key))
+            client, url, key))
         _tasks[key] = task
         task.add_done_callback(lambda _done: _tasks.pop(key, None))
     return await asyncio.shield(task)
 
 
-async def _measure_and_remember(client: httpx.AsyncClient, url: str,
-                                owner: Optional[str], key: str) -> Optional[float]:
+async def _measure_and_remember(client: httpx.AsyncClient, url: str, key: str) -> Optional[float]:
     async with _slots:
         try:
-            lufs = await asyncio.wait_for(measure(client, url, owner), LOUDNESS_TIMEOUT_SECONDS)
+            lufs = await asyncio.wait_for(measure(client, url), LOUDNESS_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
             logger.warning("Loudness measurement of %s timed out after %ss", url[:80], LOUDNESS_TIMEOUT_SECONDS)
             return None
@@ -148,7 +148,7 @@ def _lower_cpu_priority() -> None:
         pass
 
 
-async def measure(client: httpx.AsyncClient, url: str, owner: Optional[str]) -> Optional[float]:
+async def measure(client: httpx.AsyncClient, url: str) -> Optional[float]:
     """Read the whole stream through ffmpeg's EBU R128 meter."""
     extra = {"preexec_fn": _lower_cpu_priority} if hasattr(os, "nice") else {}
     process = await asyncio.create_subprocess_exec(
@@ -164,7 +164,7 @@ async def measure(client: httpx.AsyncClient, url: str, owner: Optional[str]) -> 
 
     try:
         try:
-            await read_stream(client, url, owner, write)
+            await read_stream(client, url, write)
         except (BrokenPipeError, ConnectionResetError) as error:
             # ffmpeg gave up on the input; its log says why.
             raise LoudnessUnavailable(f"ffmpeg stopped reading: {error}") from error
@@ -182,14 +182,14 @@ async def measure(client: httpx.AsyncClient, url: str, owner: Optional[str]) -> 
     return parse_integrated_loudness(log)
 
 
-async def read_stream(client: httpx.AsyncClient, url: str, owner: Optional[str],
+async def read_stream(client: httpx.AsyncClient, url: str,
                       write: Callable[[bytes], Awaitable[None]]) -> int:
     """Hand every byte of `url` to `write`, in ranged chunks, as its owner.
 
     googlevideo gets the range in its query (the fast path the proxy uses);
     anything else gets a Range header. Returns the number of bytes read.
     """
-    fetcher = stream_owner.fetcher_for(url, owner)
+    fetcher = stream_owner.fetcher_for(url)
     parsed = urlparse(url)
     start, total = 0, None
     while total is None or start < total:
@@ -197,12 +197,11 @@ async def read_stream(client: httpx.AsyncClient, url: str, owner: Optional[str],
         fast = rewrite_range(url, start, end)
         headers = {"Accept-Encoding": "identity", "User-Agent": DEFAULT_USER_AGENT,
                    "Referer": "https://www.youtube.com/" if fast else f"{parsed.scheme}://{parsed.netloc}/"}
-        if fetcher.cookie:
-            headers["Cookie"] = fetcher.cookie
         if not fast:
             headers["Range"] = f"bytes={start}-{end}"
         fetch_client = await egress.http_client_for_url(url, client)
-        response, _pinned = await open_upstream_stream(fetch_client, fast.url if fast else url, headers)
+        response, _pinned = await open_upstream_stream(fetch_client, fast.url if fast else url, headers,
+                                                       identity=fetcher.cache_identity)
         try:
             if response.headers.get("content-encoding", "identity") != "identity":
                 raise LoudnessUnavailable("upstream compressed the stream")

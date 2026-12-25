@@ -49,6 +49,7 @@ from core.config import (
     PREWARM_RETRY_AFTER_SECONDS,
 )
 from services import manifest as manifest_service
+from services import stream_owner
 from services.cache import is_audio_url
 from services.prefetcher import prefetch_bytes
 
@@ -207,27 +208,28 @@ def spans_at(urls: Sequence[str], seconds: float) -> List[Tuple[str, int, int]]:
 
 
 async def _warm_position(client: httpx.AsyncClient, urls: Sequence[str],
-                         seconds: float, identity: Optional[str]) -> None:
+                         seconds: float) -> None:
     spans = spans_at(urls, seconds)
     for url, start, end in spans:
         await prefetch_bytes(client, url, start, end,
-                             is_audio=is_audio_url(url), identity=identity)
+                             is_audio=is_audio_url(url))
     if spans:
         logger.info("Prewarmed %d stream(s) at %.1fs", len({url for url, _, _ in spans}), seconds)
 
 
 def warm_position(client: httpx.AsyncClient, video_data: dict, seconds: float,
-                  identity: Optional[str] = None, urls: Optional[Sequence[str]] = None) -> None:
+                  urls: Optional[Sequence[str]] = None) -> None:
     """Warm the bytes serving `seconds` of the video the room is playing.
 
     `urls` names the renditions when the caller knows them (a player that
     said which rung it is on); otherwise the ones the room is fetching.
     """
+    stream_owner.remember(video_data)
     urls = list(urls) if urls is not None else stream_urls(video_data or {})
     if not urls or seconds < 0:
         return
     _spawn(f"position:{urls[0][:120]}:{int(seconds)}",
-           _warm_position(client, urls, seconds, identity))
+           _warm_position(client, urls, seconds))
 
 
 def _recently_failed(key: Tuple[str, str]) -> bool:
@@ -265,7 +267,8 @@ async def _warm_video(client: httpx.AsyncClient, video_data: dict,
             return
     urls = choose_renditions(source, rungs)
     if urls:
-        await _warm_position(client, urls, seconds, source.get("resolved_by"))
+        stream_owner.remember(source)
+        await _warm_position(client, urls, seconds)
         logger.info("Prewarmed the start of %s", str(source.get("title") or "")[:60])
 
 

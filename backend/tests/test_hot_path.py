@@ -127,6 +127,15 @@ class TestALiveSegmentIsDownloadedOnce:
         assert answer.content == SEGMENT
         assert live_origin == [SEGMENT_URL]
 
+    async def test_a_playlist_resolved_by_a_member_is_shared_too(self, live_origin):
+        from services import stream_owner
+        stream_owner.remember({"original_url": "https://www.twitch.tv/x", "stream_url": PLAYLIST_URL,
+                               "resolved_by": "member@example.com"})
+        try:
+            assert await prefetcher.notify_segment_for_url(SEGMENT_URL) is True
+        finally:
+            stream_owner.forget_all()
+
     async def test_a_whole_fetch_does_not_stand_in_for_a_range(self):
         """It is cached without a Content-Range, so no slice could be served."""
         with inflight.fetching(SEGMENT_URL, 0, None, None):

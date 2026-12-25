@@ -24,6 +24,7 @@ from urllib.parse import urlparse, urlunparse
 
 import httpx
 
+from services import user_cookies
 from core.config import (
     UPSTREAM_MAX_REDIRECTS,
     UPSTREAM_ALLOWED_SCHEMES,
@@ -194,25 +195,33 @@ async def open_upstream_stream(
     url: str,
     headers: Optional[dict] = None,
     max_redirects: int = UPSTREAM_MAX_REDIRECTS,
+    *,
+    identity: Optional[str] = None,
 ) -> Tuple[httpx.Response, PinnedUpstream]:
     """Start a streaming GET, validating the URL and every redirect hop.
+
+    `identity` is whose cookies the fetch may carry (`stream_owner.fetcher_for`
+    decides). The Cookie header is made here, for each hop's own address: one
+    passed in ready-made would follow a redirect to whatever site it names.
 
     Redirects are resolved as part of the real request rather than by a
     separate probe, so validating them costs no extra round trip. The
     caller owns the returned response and must close it.
     """
-    headers = headers or {}
+    headers = {name: value for name, value in (headers or {}).items() if name.lower() != "cookie"}
     current = url
     http_proxy = _uses_http_proxy(client)
 
     for _hop in range(max_redirects + 1):
         pinned = await asyncio.to_thread(pin_url, current)
+        cookie = user_cookies.get_cookie_header(identity, current) if identity else None
+        hop_headers = {**headers, "Cookie": cookie} if cookie else headers
         if http_proxy:
-            outgoing = dict(headers)
+            outgoing = dict(hop_headers)
             outgoing["Host"] = pinned.hostname
             request = client.build_request("GET", url=pinned.url, headers=outgoing)
         else:
-            request = client.build_request("GET", **request_kwargs(pinned, headers))
+            request = client.build_request("GET", **request_kwargs(pinned, hop_headers))
         response = await client.send(request, stream=True, follow_redirects=False)
 
         location = response.headers.get("location")
@@ -224,19 +233,3 @@ async def open_upstream_stream(
         logger.debug("Upstream redirect %d to %s", response.status_code, current[:120])
 
     raise UnsafeUpstreamError(f"Too many redirects (limit {max_redirects})")
-
-
-async def resolve_upstream(
-    client: httpx.AsyncClient,
-    url: str,
-    headers: Optional[dict] = None,
-    max_redirects: int = UPSTREAM_MAX_REDIRECTS,
-) -> PinnedUpstream:
-    """Resolve a URL to its validated, pinned final destination.
-
-    Follows redirects with the same per-hop validation as
-    open_upstream_stream, discarding the body.
-    """
-    response, pinned = await open_upstream_stream(client, url, headers, max_redirects)
-    await response.aclose()
-    return pinned

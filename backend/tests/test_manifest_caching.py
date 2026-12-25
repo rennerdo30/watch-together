@@ -34,7 +34,7 @@ class _Body(httpx.AsyncByteStream):
 def upstream(monkeypatch):
     import main
 
-    async def stream(client, url, headers):
+    async def stream(client, url, headers, **_):
         dash = "mpd" in url
         kind = "application/dash+xml" if dash else "application/vnd.apple.mpegurl"
         content = MPD if dash else PLAYLIST

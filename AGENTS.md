@@ -40,7 +40,7 @@ Server sends authoritative timestamp heartbeat every 5s; clients measure RTT via
 ### Video Resolution & Queueing
 1. Client requests `/api/resolve?url=...&room=<id>`.
 2. `services/user_cookies.choose_cookie_source` picks cookies: requester's if signed in (`SIGN_IN_COOKIES`; visitor jars don't count); else for single-video pages on allowlisted sites (`COOKIE_SHARE_EXTRACTORS`: YouTube, Twitch, Kick) a signed-in room member currently connected or departed within `COOKIE_LEND_GRACE_SECONDS` (30 min); else none. Never lend for feeds, playlists, or channels.
-3. Response records `resolved_by`; all subsequent manifest probes and `/api/proxy` segment fetches carry that member's cookies. Manifests rewrite segment URLs through `/api/proxy` (avoids CORS).
+3. Response records `resolved_by`; subsequent manifest probes and `/api/proxy` segment fetches carry that member's cookies, on the site of the resolved page only. Manifests rewrite segment URLs through `/api/proxy` (avoids CORS).
 4. Concurrent resolves deduplicate per `(URL, cookie owner)`. Queueing (`queue_add {url}`) inserts a `pending: true` placeholder immediately and resolves server-side off the sender's socket loop (`resolve_failed` on error); queue advance uses the same path.
 
 ### Warming (Paste to Playing)
@@ -56,6 +56,8 @@ Sharer encodes via `MediaRecorder` to `/ws/share/{room}`; `services/share_relay.
 - Production triage: run `./deploy/host-status.sh --errors` first (client errors, failed proxy requests, refusals, backend warnings in `data/logs/warnings.log`, disk floor).
 - Identity comes from verified `Cf-Access-Jwt-Assertion` (`CF_ACCESS_TEAM_DOMAIN` + `CF_ACCESS_AUD`); plain email header is trusted only when Access is unconfigured.
 - All upstream fetches go through `services/upstream.py` (host validation, IP pinning, per-redirect re-validation).
+- **Cookies are attached in one place only**: `open_upstream_stream(..., identity=)` builds the header per redirect hop, and `stream_owner.fetcher_for(url)` decides whose (never the requester's; unknown URLs are anonymous). Never put a `Cookie` header in `headers`, never fall back to the caller's identity, and create cookie-carrying clients with `services/http_client.private_client`. `tests/test_cookie_leaks.py` guards this.
+- `nginx/nginx.conf` and the ConfigMap in `k3s-infra` must both keep `/api/extension/sync` bodies in memory (`client_body_buffer_size` >= `client_max_body_size`).
 - **Cookies are never persisted** (nothing under `data/` ever holds one). They arrive via extension sync, live in memory (`COOKIE_MEMORY_TTL_SECONDS`), use a one-shot scratch file in `/dev/shm` deleted immediately after extraction, and are never returned to a browser. Cookie-fetched responses are cached keyed by user identity.
 - **Single worker only:** startup refuses `WEB_CONCURRENCY > 1` (room state, caches, rate limiter are in-process).
 - Cache: 30-min manifest LRU, 2-hour format LRU, position-aware 10MB DASH segment buckets. Extension downloads at `/api/extension/download/{browser}` package read-only `extension/`.

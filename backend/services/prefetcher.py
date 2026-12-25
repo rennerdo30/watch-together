@@ -15,6 +15,7 @@ import httpx
 
 from services.cache import memory_cache, get_segment_cache_key, is_audio_url, mark_content_active
 from services.egress import egress
+from services.http_client import private_client
 from services.upstream import open_upstream_stream
 from services import inflight, stream_owner
 from services.gvs_range import rewrite_range
@@ -43,10 +44,9 @@ class PrefetchSession:
     User B watches 720p, both get prefetching for their respective quality.
     """
 
-    def __init__(self, manifest_url: str, is_audio: bool = False, identity: Optional[str] = None):
+    def __init__(self, manifest_url: str, is_audio: bool = False):
         self.manifest_url = manifest_url
         self.is_audio = is_audio
-        self.identity = identity
         self.segment_urls: List[str] = []
         self.last_requested_index: int = -1
         self.prefetch_count: int = PREFETCH_AUDIO_COUNT if is_audio else PREFETCH_VIDEO_COUNT
@@ -107,7 +107,7 @@ class PrefetchSession:
         if self._client is None:
             # Redirects are followed by open_upstream_stream so each hop
             # is validated; the client must not follow them itself.
-            self._client = httpx.AsyncClient(
+            self._client = private_client(
                 follow_redirects=False,
                 trust_env=False,
                 timeout=httpx.Timeout(30.0),
@@ -115,8 +115,7 @@ class PrefetchSession:
             )
 
         async def fetch_segment(url: str) -> None:
-            fetcher = stream_owner.fetcher_for(url, self.identity)
-            cookie = fetcher.cookie
+            fetcher = stream_owner.fetcher_for(url)
             cache_key = get_segment_cache_key(url, 0, None, fetcher.cache_identity)
 
             def already_there() -> bool:
@@ -134,8 +133,6 @@ class PrefetchSession:
                 headers = {"User-Agent": DEFAULT_USER_AGENT,
                            "Referer": f"{parsed.scheme}://{parsed.netloc}/",
                            "Accept-Encoding": "identity"}
-                if cookie:
-                    headers['Cookie'] = cookie
                 async with _read_ahead_slots:
                     # The wait for a slot can be long enough for a viewer to
                     # have fetched this segment themselves.
@@ -147,7 +144,8 @@ class PrefetchSession:
                         fetch_client = await egress.http_client_for_url(
                             url, self._client, exit_id=stream_owner.exit_of(self.manifest_url)
                         )
-                        resp, _pinned = await open_upstream_stream(fetch_client, url, headers)
+                        resp, _pinned = await open_upstream_stream(
+                            fetch_client, url, headers, identity=fetcher.cache_identity)
                         try:
                             if resp.status_code != 200 or resp.headers.get("content-encoding", "identity") != "identity":
                                 return
@@ -195,19 +193,19 @@ class PrefetchSession:
             self._client = None
 
 
-async def get_or_create_session(manifest_url: str, is_audio: bool = False, identity: Optional[str] = None) -> PrefetchSession:
+async def get_or_create_session(manifest_url: str, is_audio: bool = False) -> PrefetchSession:
     """Get existing or create new prefetch session for a manifest URL."""
-    key = get_segment_cache_key(manifest_url, identity=identity)
+    key = get_segment_cache_key(manifest_url)
     async with _session_lock:
         if key not in _prefetch_sessions:
-            _prefetch_sessions[key] = PrefetchSession(manifest_url, is_audio, identity)
+            _prefetch_sessions[key] = PrefetchSession(manifest_url, is_audio)
             logger.info(f"Created prefetch session for: {manifest_url[:60]}...")
         session = _prefetch_sessions[key]
         session.last_activity = time.time()
         return session
 
 
-async def notify_segment_for_url(segment_url: str, identity: Optional[str] = None) -> bool:
+async def notify_segment_for_url(segment_url: str) -> bool:
     """
     Notify the prefetch session a segment belongs to that it was requested.
     Used when we can't directly identify the manifest URL.
@@ -217,7 +215,7 @@ async def notify_segment_for_url(segment_url: str, identity: Optional[str] = Non
     """
     async with _session_lock:
         for session in _prefetch_sessions.values():
-            if session.identity == identity and segment_url in session.segment_urls:
+            if segment_url in session.segment_urls:
                 session.notify_segment_requested(segment_url)
                 return True
     return False
@@ -233,7 +231,7 @@ _span_tasks: Dict[str, asyncio.Task] = {}
 
 
 async def prefetch_bytes(client: httpx.AsyncClient, url: str, start: int, end: int,
-                         is_audio: bool = False, identity: Optional[str] = None,
+                         is_audio: bool = False,
                          read_ahead: bool = False) -> None:
     """Fetch one exact span into the memory cache, as a viewer's request would.
 
@@ -242,7 +240,7 @@ async def prefetch_bytes(client: httpx.AsyncClient, url: str, start: int, end: i
     fast googlevideo range path. Nothing is fetched that is already cached
     or already being fetched by anyone.
     """
-    fetcher = stream_owner.fetcher_for(url, identity)
+    fetcher = stream_owner.fetcher_for(url)
     fast_range = rewrite_range(url, start, end)
     if fast_range:
         start, end = fast_range.start, fast_range.end
@@ -256,8 +254,6 @@ async def prefetch_bytes(client: httpx.AsyncClient, url: str, start: int, end: i
         return
     headers = {"Accept-Encoding": "identity", "User-Agent": DEFAULT_USER_AGENT,
                "Referer": "https://www.youtube.com/" if fast_range else f"{urlparse(url).scheme}://{urlparse(url).netloc}/"}
-    if fetcher.cookie:
-        headers["Cookie"] = fetcher.cookie
     if not fast_range:
         headers["Range"] = f"bytes={start}-{end}"
     try:
@@ -268,7 +264,8 @@ async def prefetch_bytes(client: httpx.AsyncClient, url: str, start: int, end: i
                 return
             with inflight.fetching(url, start, end, fetcher.cache_identity):
                 fetch_client = await egress.http_client_for_url(url, client)
-                resp, _ = await open_upstream_stream(fetch_client, fast_range.url if fast_range else url, headers)
+                resp, _ = await open_upstream_stream(fetch_client, fast_range.url if fast_range else url, headers,
+                                                     identity=fetcher.cache_identity)
                 try:
                     if resp.status_code not in (200, 206) or resp.headers.get("content-encoding", "identity") != "identity":
                         logger.debug("Prefetch of %s answered %s", url[:60], resp.status_code)
@@ -294,22 +291,21 @@ async def prefetch_bytes(client: httpx.AsyncClient, url: str, start: int, end: i
 
 
 def warm_span(client: httpx.AsyncClient, url: str, start: int, end: int,
-              identity: Optional[str] = None, read_ahead: bool = False) -> None:
+              read_ahead: bool = False) -> None:
     """Warm one exact span in the background; one task per span, bounded."""
-    key = get_segment_cache_key(url, start, end, identity)
+    key = get_segment_cache_key(url, start, end)
     if key in _span_tasks:
         return
     if len(_span_tasks) >= PREFETCH_MAX_PENDING_SPANS:
         logger.debug("Span warm skipped, %d pending", len(_span_tasks))
         return
     task = asyncio.create_task(prefetch_bytes(client, url, start, end, is_audio=is_audio_url(url),
-                                              identity=identity, read_ahead=read_ahead))
+                                              read_ahead=read_ahead))
     _span_tasks[key] = task
     task.add_done_callback(lambda _: _span_tasks.pop(key, None))
 
 
-def prefetch_ahead(client: httpx.AsyncClient, url: str, start: int,
-                   identity: Optional[str] = None) -> None:
+def prefetch_ahead(client: httpx.AsyncClient, url: str, start: int) -> None:
     """Warm the subsegments after the one a viewer just asked for.
 
     The spans come from the rendition's own index, so each warm is exactly
@@ -330,7 +326,7 @@ def prefetch_ahead(client: httpx.AsyncClient, url: str, start: int,
         span = table.span(following)
         if span is None:
             break
-        warm_span(client, url, span[0], span[1], identity, read_ahead=True)
+        warm_span(client, url, span[0], span[1], read_ahead=True)
 
 
 async def shutdown_prefetch() -> None:

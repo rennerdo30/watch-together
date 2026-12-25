@@ -353,7 +353,7 @@ class TestIndexCacheKey:
 
         sizes = iter([32, 64, 96])
 
-        async def fake_open(client, url, headers=None, max_redirects=3):
+        async def fake_open(client, url, headers=None, max_redirects=3, **_):
             return FakeResponse(make_fmp4(next(sizes))), None
 
         monkeypatch.setattr(manifest_module, "open_upstream_stream", fake_open)
@@ -449,7 +449,7 @@ class TestProbeSingleFlight:
         calls = []
         gate = asyncio.Event()
 
-        async def fake_open(client, url, headers):
+        async def fake_open(client, url, headers, **_):
             calls.append(url)
             await gate.wait()
 
@@ -483,7 +483,7 @@ class TestProbeSingleFlight:
         manifest.clear_index_cache()
         gate = asyncio.Event()
 
-        async def fake_open(client, url, headers):
+        async def fake_open(client, url, headers, **_):
             await gate.wait()
             raise RuntimeError("no origin")
 

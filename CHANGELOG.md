@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Stricter handling of members' cookies
+
+- Cookies are chosen in one place, for each address and each redirect: only
+  over HTTPS, only for the site that set them, and only for streams the
+  member's own session resolved, on the site of the page it was resolved from.
+  A player's request for any other address carries no cookies at all.
+- A member's session is no longer kept by the server's HTTP clients when a site
+  renews it, and extraction verifies certificates again.
+- Errors and debug logs no longer include request details, and nginx keeps the
+  extension's sync request in memory instead of a temporary file.
+- What the media proxy returns is always labelled as media and cannot run as a
+  page on the instance's own address.
+
 ### Readable menus, and queue actions on phones
 
 - In the light scheme the titles in the player's settings menu were dark text

@@ -24,7 +24,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from services import inflight, manifest as manifest_service, prefetcher, prewarm, stream_owner
+from services import inflight, manifest as manifest_service, prefetcher, prewarm, stream_owner, user_cookies
 from services.cache import memory_cache, get_segment_cache_key, stream_identity
 from services.mp4_index import parse_index, parse_segment_table
 
@@ -54,7 +54,7 @@ class _Origin:
         self.delay = delay
         self.fetches = []
 
-    async def open(self, client, target, headers):
+    async def open(self, client, target, headers, **_):
         self.fetches.append((target, dict(headers)))
         await asyncio.sleep(self.delay)
         start, end = _range_of(target)
@@ -184,7 +184,13 @@ class TestTheProbeAnswersThePlayersFirstRequests:
         """The proxy would fetch this URL anonymously; a prefix fetched with a
         member's cookies must not be filed where that request finds it."""
         async with httpx.AsyncClient() as upstream:
-            await manifest_service.probe_index(upstream, URL, {"Cookie": "SID=someone"})
+            far = int(time.time()) + 86400
+            user_cookies.store("someone@example.com", "\t".join(
+                [".googlevideo.com", "TRUE", "/", "TRUE", str(far), "SID", "x"]) + "\n")
+            stream_owner.remember({"original_url": "https://youtu.be/x", "stream_url": URL,
+                                   "resolved_by": "someone@example.com"})
+            await manifest_service.probe_index(upstream, URL)
+            user_cookies.clear_all()
         assert await memory_cache.get_range(URL, 0, 99, None) is None
 
 

@@ -32,11 +32,18 @@ RESOLVED_EXIT_KEY = "resolved_exit"
 RESOLVED_EXIT_COUNTRY_KEY = "resolved_exit_country"
 DIRECT_EXIT_ID = "direct"
 
-# (host, stream identity) -> resolving identity (None: resolved anonymously).
+class Owner(NamedTuple):
+    #: The resolving identity (None: resolved anonymously).
+    identity: Optional[str]
+    #: The page it was resolved from. Cookies only go to that page's site.
+    page: Optional[str]
+
+
+# (host, stream identity) -> who resolved it.
 # The host is part of the key: the stream identity ignores it on purpose
 # (the same rendition from another edge is the same bytes), but cookies
 # must only ever go to the host the resolve actually produced.
-_owners: "OrderedDict[tuple, Optional[str]]" = OrderedDict()
+_owners: "OrderedDict[tuple, Owner]" = OrderedDict()
 # Signed URL -> route used to resolve it. Two URLs can name the same bytes
 # while carrying signatures for different egress IPs.
 _exits: "OrderedDict[str, str]" = OrderedDict()
@@ -79,18 +86,40 @@ def remember(video_data: Optional[dict]) -> None:
     exit_id = video_data.get(RESOLVED_EXIT_KEY)
     for url in stream_urls(video_data):
         if has_owner:
-            key = _key(url)
-            _owners.pop(key, None)
-            _owners[key] = owner
+            _bind(url, Owner(owner, video_data.get("original_url")))
         if isinstance(exit_id, str) and exit_id:
             bind_exit(url, exit_id)
+
+
+def _bind(url: str, owner: Owner) -> None:
+    key = _key(url)
+    _owners[key] = owner
+    _owners.move_to_end(key)
     while len(_owners) > STREAM_OWNER_MAX_ENTRIES:
         _owners.popitem(last=False)
 
 
+def bind_child(url: str, playlist_url: str) -> None:
+    """A segment or playlist named by a playlist belongs to whoever resolved that.
+
+    Recorded only where it matters — the owner has cookies for the address —
+    so a long live playlist does not push resolved streams out of the table.
+    """
+    owner = _owners.get(_key(playlist_url))
+    if owner and owner.identity and not is_known(url) and _cookie(owner, url):
+        _bind(url, owner)
+
+
+def _cookie(owner: Owner, url: str) -> Optional[str]:
+    if not owner.identity or not owner.page or not user_cookies.belongs_to_page(owner.identity, owner.page, url):
+        return None
+    return user_cookies.get_cookie_header(owner.identity, url)
+
+
 def owner_of(url: str) -> Optional[str]:
     """The identity whose cookies fetched this stream, if it is known at all."""
-    return _owners.get(_key(url))
+    owner = _owners.get(_key(url))
+    return owner.identity if owner else None
 
 
 def exit_of(url: str) -> Optional[str]:
@@ -114,25 +143,25 @@ class Fetcher(NamedTuple):
     """Who a fetch of one URL runs as, and where its bytes may be cached."""
     #: Whose cookies the fetch carries (None for anonymous).
     identity: Optional[str]
-    #: The Cookie header to send, or None.
-    cookie: Optional[str]
-    #: The identity the response is cached under: set only when cookies were
-    #: actually sent, so an anonymous body stays shareable and an
-    #: authenticated one never is.
+    #: The identity to hand `open_upstream_stream`, and to cache the response
+    #: under: set only when cookies are actually sent, so an anonymous body
+    #: stays shareable and an authenticated one never is.
     cache_identity: Optional[str]
 
 
-def fetcher_for(url: str, fallback: Optional[str] = None) -> Fetcher:
+def fetcher_for(url: str) -> Fetcher:
     """How any fetch of `url` has to be made — by a viewer, a warm or a probe.
 
     A stream URL a resolve produced is fetched as whoever resolved it; any
-    other URL as `fallback` (the requester, for a proxied request). Every
+    other URL anonymously, never as the requester: which address a player asks
+    for is decided by the room's video, and any member can set that. Every
     path that fetches or caches stream bytes goes through this one rule, so
     a warm lands under exactly the key the viewer's request looks up.
     """
-    identity = owner_of(url) if is_known(url) else fallback
-    cookie = user_cookies.get_cookie_header(identity, url) if identity else None
-    return Fetcher(identity, cookie, identity if cookie else None)
+    owner = _owners.get(_key(url))
+    if owner is None:
+        return Fetcher(None, None)
+    return Fetcher(owner.identity, owner.identity if _cookie(owner, url) else None)
 
 
 def sanitize_client_video(video_data: dict, cached: Optional[dict]) -> None:

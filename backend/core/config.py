@@ -452,6 +452,17 @@ MANIFEST_MAX_AUDIO_REPRESENTATIONS = 64  # One best rendition per language and r
 # Guests never own cookies and are never a cookie source for a room.
 GUEST_IDENTITY = "Guest"
 
+# Cookies leave this server over these schemes only, whatever the cookie says.
+COOKIE_SCHEMES = frozenset({"https"})
+
+# Sites that serve their videos from a domain of their own. A member's cookies
+# go to a stream only when it is on the site of the page it was resolved from,
+# or on that site's media domain listed here.
+COOKIE_STREAM_SITES = {
+    "youtube.com": ("googlevideo.com",),
+    "twitch.tv": ("ttvnw.net",),
+}
+
 # Page hosts whose login lives on a different cookie domain. A member's jar
 # is checked against the page they paste; a youtu.be short link is served
 # by youtube.com's session, so it is looked up there.

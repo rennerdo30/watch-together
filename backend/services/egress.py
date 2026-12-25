@@ -38,6 +38,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from core import config
 from services import database, stream_owner
 from services.geoip import distance_km, normalize_country_code
+from services.http_client import private_client
 from services.upstream import UnsafeUpstreamError, _resolve_public_addresses
 from services.wireguard import (
     WireGuardConfigError,
@@ -712,7 +713,7 @@ class EgressManager:
         started = time.monotonic()
         try:
             proxy_url = await self.runtime_proxy_url(node)
-            async with httpx.AsyncClient(
+            async with private_client(
                 proxy=httpx_proxy_url(proxy_url),
                 follow_redirects=False,
                 timeout=httpx.Timeout(config.YOUTUBE_EGRESS_TEST_TIMEOUT_SECONDS),
@@ -877,7 +878,7 @@ class EgressManager:
         if existing is not None:
             await self._close_client(exit_id)
 
-        client = httpx.AsyncClient(
+        client = private_client(
             proxy=proxy_url,
             follow_redirects=False,
             timeout=httpx.Timeout(connect=10.0, read=300.0, write=10.0, pool=None),
