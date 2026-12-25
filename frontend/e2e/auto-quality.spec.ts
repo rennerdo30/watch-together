@@ -42,7 +42,8 @@ test('the Shaka build still exposes what the latency correction reads', () => {
     'utf8',
   );
   expect(bundle).toMatch(/\.packetNumber=[\w$]+[,;)]/);
-  expect(bundle).toMatch(/\.timeToFirstByte=Date\.now\(\)-\s*[\w$]+\.requestStartTime/);
+  // Milliseconds since the request started, on Shaka's own (minified) clock.
+  expect(bundle).toMatch(/\.timeToFirstByte=[\w$]+\(\)-\s*[\w$]+;/);
   expect(bundle).toContain('"shaka.abr.SimpleAbrManager"');
 });
 
