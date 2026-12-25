@@ -40,6 +40,7 @@ from core.config import (
     BUFFER_STATUS_RATE_LIMIT_PER_MINUTE,
     QUEUE_URL_MAX_LENGTH, QUEUE_UNRESOLVABLE_SKIP_LIMIT, PREWARM_MAX_POSITION_SECONDS,
     STREAM_URL_SERVE_MIN_SECONDS, DEFAULT_USER_AGENT, INFLIGHT_JOIN_TIMEOUT_SECONDS,
+    UPSTREAM_MAX_CONNECTIONS, UPSTREAM_MAX_KEEPALIVE_CONNECTIONS, UPSTREAM_KEEPALIVE_SECONDS,
     SHARE_TITLE_MAX_LENGTH, SHARE_QUALITY_MAX_LENGTH,
     SHARE_CHUNK_MAX_BYTES, SHARE_CONTROL_FORMAT, SHARE_CONTROL_MAX_BYTES,
     SHARE_CLOSE_PROTOCOL, SHARE_CLOSE_NOT_AUTHORIZED, SHARE_CLOSE_NO_SHARE,
@@ -53,7 +54,7 @@ from core.security import (
 from core.access_jwt import is_configured as access_is_configured
 from services.cache import (
     parse_range_header, get_segment_disk_key,
-    check_disk_space, make_room, release_room,
+    check_disk_space, make_room, release_room, store_segment,
     cache_cleanup_task,
     memory_cache, get_segment_cache_key, is_audio_url, mark_content_active,
 )
@@ -676,7 +677,10 @@ async def get_proxy_client():
             follow_redirects=False,
             trust_env=False,
             timeout=httpx.Timeout(connect=10.0, read=300.0, write=10.0, pool=None),
-            limits=httpx.Limits(max_connections=100, max_keepalive_connections=20)
+            limits=httpx.Limits(
+                max_connections=UPSTREAM_MAX_CONNECTIONS,
+                max_keepalive_connections=UPSTREAM_MAX_KEEPALIVE_CONNECTIONS,
+                keepalive_expiry=UPSTREAM_KEEPALIVE_SECONDS)
         )
     return _proxy_client
 
@@ -1730,7 +1734,7 @@ async def proxy_stream(
                 outgoing_headers.pop("Range", None)
 
             # Notify prefetcher about this segment request (triggers prefetch of next segments)
-            await notify_segment_for_url(url, identity=fetch_identity)
+            in_playlist = await notify_segment_for_url(url, identity=fetch_identity)
 
             # Check memory cache first (fastest). The key spans the whole
             # requested range: a 206 has to answer exactly what was asked
@@ -1749,6 +1753,9 @@ async def proxy_stream(
                 prefetch_ahead(segment_client, url, range_start, fetch_identity)
             finite_range = bool(range_header and range_end is not None
                                 and re.fullmatch(r'bytes=\d+-\d*', range_header))
+            # A segment a playlist lists is asked for whole, by every member
+            # of the room at nearly the same moment when the stream is live.
+            joinable_request = finite_range or (in_playlist and not range_header)
 
             async def from_memory():
                 found = await memory_cache.get(segment_cache_key)
@@ -1760,7 +1767,7 @@ async def proxy_stream(
             # A warm (or another viewer) may be fetching these very bytes
             # right now; waiting for that is faster than fetching them again
             # alongside it, and leaves the link to one copy.
-            if mem_result is None and finite_range and await inflight.join(
+            if mem_result is None and joinable_request and await inflight.join(
                     url, range_start, range_end, cache_identity, INFLIGHT_JOIN_TIMEOUT_SECONDS):
                 mem_result = await from_memory()
             if mem_result:
@@ -1898,7 +1905,7 @@ async def proxy_stream(
             # rather than fetching them again. The caching stream releases it
             # when it ends; every other way out releases it below.
             joinable = (inflight.fetching(url, range_start, range_end, cache_identity)
-                        if range_end is not None else contextlib.nullcontext())
+                        if range_end is not None or joinable_request else contextlib.nullcontext())
             joinable.__enter__()
             handed_off = False
             try:
@@ -1959,7 +1966,7 @@ async def proxy_stream(
                 # A full cache evicts to admit new content. Refusing the write
                 # instead — which is what this did — means the first entries to
                 # arrive keep the space and everything later goes uncached.
-                if should_cache and not make_room(content_length):
+                if should_cache and not await make_room(content_length):
                     should_cache = False
 
                 # Check for late-detected manifest (content-type based detection)
@@ -1980,7 +1987,6 @@ async def proxy_stream(
                 if should_cache:
                     _, cache_path = get_segment_disk_key(
                         url, range_start, range_end, identity=cache_identity)
-                    cache_meta_path = cache_path + ".meta"
 
                     # make_room reserved this many bytes; a write that never
                     # lands must hand them back or seeking fills the budget with
@@ -1988,56 +1994,48 @@ async def proxy_stream(
                     reserved_bytes = content_length
 
                     async def stream_and_cache():
-                        temp_path = cache_path + f".{time.time()}.tmp"
                         total = 0
-                        chunks = []  # Collect chunks for memory cache
+                        chunks = []
                         content_type = r.headers.get("content-type", "video/mp4")
                         transfer_started = time.monotonic()
                         outcome = OUTCOME_OK
                         transfer_error = None
+                        # Until the write takes over, this response owns the
+                        # reservation and hands it back however it ends.
+                        reservation_held = True
                         try:
-                            async with aiofiles.open(temp_path, 'wb') as f:
-                                async for chunk in r.aiter_bytes():
-                                    await f.write(chunk)
-                                    total += len(chunk)
-                                    chunks.append(chunk)
-                                    yield chunk
+                            # Nothing here waits on the disk: a viewer is owed
+                            # each chunk the moment the origin sends it.
+                            async for chunk in r.aiter_bytes():
+                                total += len(chunk)
+                                chunks.append(chunk)
+                                yield chunk
 
                             # A body shorter than the origin promised must not
                             # enter the cache: its meta would claim the full
                             # Content-Range, and a later disk hit would replay a
                             # 206 whose body does not match — which players
                             # reject and intermediaries turn into a 416.
-                            complete = not expected_bytes or total == expected_bytes
-                            if r.status_code in (200, 206) and complete:
-                                os.rename(temp_path, cache_path)
-                                meta = {
-                                    "range_start": range_start,
-                                    "range_end": range_end,
-                                    "size": total,
-                                    # Replayed verbatim on a hit: a 206 that cannot
-                                    # state its range is rejected downstream. Read
-                                    # from the response being sent, not from the
-                                    # origin's headers — a range moved into the
-                                    # query comes back as a 200 with no
-                                    # Content-Range, and the one that matters is
-                                    # the one this proxy synthesised.
-                                    "content_range": response_headers.get("content-range"),
-                                    "content_type": content_type,
-                                    "cached_at": time.time(),
-                                }
-                                async with aiofiles.open(cache_meta_path, 'w') as f:
-                                    await f.write(json.dumps(meta))
+                            if r.status_code in (200, 206) and (not expected_bytes or total == expected_bytes):
+                                # Replayed verbatim on a hit: a 206 that cannot
+                                # state its range is rejected downstream. Read
+                                # from the response being sent, not from the
+                                # origin's headers — a range moved into the
+                                # query comes back as a 200 with no
+                                # Content-Range, and the one that matters is
+                                # the one this proxy synthesised.
+                                content_range = response_headers.get("content-range")
 
-                                # Also add to memory cache for faster subsequent access
+                                # Memory first: whoever is waiting for these
+                                # bytes is answered before the disk is touched.
                                 if total < 25 * 1024 * 1024:  # Only cache segments < 25MB in memory
-                                    full_data = b''.join(chunks)
+                                    chunks = [b''.join(chunks)]
                                     await memory_cache.put(
                                         segment_cache_key,
-                                        full_data,
+                                        chunks[0],
                                         content_type,
                                         is_audio=is_audio,
-                                        content_range=response_headers.get("content-range"),
+                                        content_range=content_range,
                                     )
                                     logger.info(f"Added to memory cache: {url[:60]}... ({total} bytes)")
 
@@ -2045,29 +2043,32 @@ async def proxy_stream(
                                     url_hash = segment_cache_key.split('_')[1] if '_' in segment_cache_key else None
                                     if url_hash:
                                         await mark_content_active(url_hash)
-                            else:
-                                if os.path.exists(temp_path):
-                                    os.remove(temp_path)
-                                release_room(reserved_bytes)
+                                joinable.__exit__(None, None, None)
+
+                                reservation_held = False
+                                await store_segment(cache_path, chunks, {
+                                    "range_start": range_start,
+                                    "range_end": range_end,
+                                    "size": total,
+                                    "content_range": content_range,
+                                    "content_type": content_type,
+                                    "cached_at": time.time(),
+                                }, reserved_bytes)
                         except asyncio.CancelledError:
                             # Only an abort if the client left mid-body. A
                             # cancellation after full delivery is the normal end
                             # of a streamed response.
                             if not expected_bytes or total < expected_bytes:
                                 outcome = OUTCOME_CLIENT_ABORTED
-                            if os.path.exists(temp_path):
-                                os.remove(temp_path)
-                                release_room(reserved_bytes)
                             raise
                         except Exception as e:
                             outcome = OUTCOME_TRUNCATED
                             transfer_error = f"{type(e).__name__}: {e}"
                             logger.warning(f"Cache error: {e}")
-                            if os.path.exists(temp_path):
-                                os.remove(temp_path)
-                                release_room(reserved_bytes)
                         finally:
                             joinable.__exit__(None, None, None)
+                            if reservation_held:
+                                release_room(reserved_bytes)
                             await r.aclose()
                             if outcome == OUTCOME_OK and expected_bytes and total < expected_bytes:
                                 outcome = OUTCOME_TRUNCATED

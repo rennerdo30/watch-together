@@ -6,20 +6,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### One viewer no longer waits for another's connection, or for the disk
+
+- A room message is sent to every member at once. It used to go to one after
+  another, so a member whose connection had stalled held back everyone behind
+  them, and the heartbeat of every other room. A connection that takes nothing
+  for 5 seconds is closed; its page reconnects and is sent the current state.
+- An HLS segment is downloaded once for the room. Members watching one live
+  stream ask for each new segment at the same moment, and each request (and
+  the read-ahead) used to fetch its own copy.
+- Segments reach the viewer, and the memory cache, before they are written to
+  disk, and are written in one step instead of one per network chunk. Cache
+  eviction and clean-up no longer pause the server while they scan the disk.
+- Idle CDN connections are kept for 60 seconds instead of 5, which is about
+  how often a player with a full buffer asks for more: each of those requests
+  could need a new TLS handshake.
+- The database uses write-ahead logging, so play, pause and seek are announced
+  without waiting for the disk to flush. Back up `watchtogether.db-wal` and
+  `watchtogether.db-shm` together with `watchtogether.db`.
+- The room page's script is 256 KB instead of 834 KB (78 KB instead of 258 KB
+  compressed): hls.js is loaded when a room first plays an HLS source. The
+  page re-renders once a second during playback instead of about four times.
+
 ### Dependencies refreshed
 
-- Frontend: Vite 8.4.2, React Router 8.5.4, hls.js 1.7.5, Shaka Player
-  5.3.8, lucide-react 1.91.0, Tailwind 4.3.5, tailwind-merge 3.7.3,
-  ESLint 10.17.0, typescript-eslint 8.75.0, Playwright 1.66.0; `npm audit`
-  is clean. TypeScript stays at 6.0.3 (typescript-eslint 8.75 supports only
-  `<6.1`) and WebSR at 0.0.16 (0.1.1 no longer ships the TypeScript source
-  or the model weights the upscaling build bundles).
-- Backend: FastAPI 0.168.0, Pydantic 2.14.4, Uvicorn 0.56.0, idna 3.22,
-  yt-dlp 2026.12.12, curl_cffi 0.17.1, httpx 0.29.0, websockets 17.4,
-  anyio 4.16.0, pytest-asyncio 1.5.0.
-- Images: Python 3.15.3, Node 26.15.0, nginx 1.30.9 (stable line),
-  adguard/dnsproxy v0.87.1, Alpine 3.25.0 for the WireGuard exit. Docs:
-  Astro 7.5.1, Starlight 0.43.3.
+- Frontend: Vite 8.4.6, React Router 8.5.5, hls.js 1.7.5, Shaka Player
+  5.4.0, lucide-react 1.96.0, Tailwind 4.3.5, tailwind-merge 3.7.3,
+  ESLint 10.17.0, typescript-eslint 8.77.0, Playwright 1.66.1; `npm audit`
+  is clean. TypeScript stays at 6.0.3 (typescript-eslint 8.77 supports only
+  `<6.1`) and WebSR at 0.0.16 (0.2.0 ships neither the TypeScript source
+  nor the model weights the upscaling build bundles).
+- Backend: FastAPI 0.168.4, Starlette 1.11.2, Pydantic 2.14.4, Uvicorn
+  0.58.0, idna 3.22, yt-dlp 2026.12.12, curl_cffi 0.17.1, httpx 0.29.0,
+  websockets 17.4, anyio 4.16.0, pytest-asyncio 1.5.0.
+- Images: Python 3.15.3, Node 26.15.1, nginx 1.31.11, adguard/dnsproxy
+  v0.87.1, Alpine 3.25.1 for the WireGuard exit. Docs: Astro 7.5.3,
+  Starlight 0.43.4, with css-select overridden to 7.0.0 for its patched
+  domutils; `npm audit` is clean there too.
 
 ### One seek bar, with the buffer inside it
 

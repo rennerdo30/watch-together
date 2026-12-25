@@ -1521,9 +1521,10 @@ export default function RoomPage() {
                                     onPlaying={() => sendMsg('playback_ready', { original_url: videoData.original_url })}
                                     onQualityReport={(report) => sendMsg('playback_quality', report)}
                                     onTimeUpdate={(time: number) => {
-                                        // Update actual player time for accurate badge display
-                                        setActualPlayerTime(time);
-
+                                        // Whole seconds: that is all the badge and the
+                                        // queue show, and every change re-renders the
+                                        // page. The media clock ticks four times as often.
+                                        setActualPlayerTime(Math.floor(time));
                                     }}
                                     playerRef={playerRef}
                                     syncThreshold={syncThreshold}

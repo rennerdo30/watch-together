@@ -43,6 +43,9 @@ async def get_async_db():
     """Get an async database connection."""
     db = await aiosqlite.connect(DB_FILE)
     db.row_factory = aiosqlite.Row
+    # Per connection, unlike the journal mode set in init_database. With WAL
+    # this cannot corrupt the database; a power cut may lose the last commits.
+    await db.execute("PRAGMA synchronous = NORMAL")
     try:
         yield db
     finally:
@@ -53,7 +56,13 @@ def init_database():
     """Initialize database schema and run migrations."""
     conn = get_db_connection()
     cursor = conn.cursor()
-    
+
+    # Write-ahead logging, remembered by the file itself. Every play, pause
+    # and seek saves the room before it is announced to the other members, and
+    # the default journal waits for several disk flushes per save — on
+    # replicated network storage, longer than the announcement itself takes.
+    cursor.execute("PRAGMA journal_mode = WAL")
+
     # Create schema_version table first (for tracking migrations)
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS schema_version (

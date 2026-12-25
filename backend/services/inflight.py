@@ -23,10 +23,11 @@ from services.cache import get_segment_cache_key
 
 logger = logging.getLogger(__name__)
 
-# Stream-and-identity key -> spans being fetched: first byte, last byte, when
-# the fetch started, and the future that resolves when its bytes are in the
-# memory cache (or the fetch gave up).
-_Span = Tuple[int, int, float, asyncio.Future]
+# Stream-and-identity key -> spans being fetched: first byte, last byte (None
+# for a whole resource, as HLS segments are asked for), when the fetch
+# started, and the future that resolves when its bytes are in the memory
+# cache (or the fetch gave up).
+_Span = Tuple[int, Optional[int], float, asyncio.Future]
 _spans: Dict[str, List[_Span]] = {}
 
 
@@ -35,8 +36,11 @@ def _stream_key(url: str, cache_identity: Optional[str]) -> str:
 
 
 @contextmanager
-def fetching(url: str, start: int, end: int, cache_identity: Optional[str]) -> Iterator[None]:
-    """Mark `start`-`end` of `url` as being fetched for the duration of the block."""
+def fetching(url: str, start: int, end: Optional[int], cache_identity: Optional[str]) -> Iterator[None]:
+    """Mark `start`-`end` of `url` as being fetched for the duration of the block.
+
+    An `end` of None is the whole resource.
+    """
     key = _stream_key(url, cache_identity)
     future: asyncio.Future = asyncio.get_running_loop().create_future()
     entry = (start, end, time.monotonic(), future)
@@ -57,7 +61,7 @@ def _drop(key: str, entry: _Span) -> None:
             del _spans[key]
 
 
-def _covering(url: str, start: int, end: int, cache_identity: Optional[str]) -> List[_Span]:
+def _covering(url: str, start: int, end: Optional[int], cache_identity: Optional[str]) -> List[_Span]:
     """Live fetches that cover the span, forgetting any that outlived their age.
 
     A registration is released when its fetch ends, but a streamed response
@@ -74,17 +78,20 @@ def _covering(url: str, start: int, end: int, cache_identity: Optional[str]) -> 
             _drop(key, entry)
             if not future.done():
                 future.set_result(None)
-        elif first <= start and end <= last:
+        # A whole resource only answers a request for the whole of it: it is
+        # cached without a range, so no slice of it could state its own.
+        elif (first == start and end is None if last is None
+              else end is not None and first <= start and end <= last):
             live.append(entry)
     return live
 
 
-def is_fetching(url: str, start: int, end: int, cache_identity: Optional[str]) -> bool:
+def is_fetching(url: str, start: int, end: Optional[int], cache_identity: Optional[str]) -> bool:
     """Whether a fetch under way already covers this span."""
     return bool(_covering(url, start, end, cache_identity))
 
 
-async def join(url: str, start: int, end: int, cache_identity: Optional[str],
+async def join(url: str, start: int, end: Optional[int], cache_identity: Optional[str],
                timeout: float) -> bool:
     """Wait for a fetch under way that covers this span.
 

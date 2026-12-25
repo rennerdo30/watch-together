@@ -12,6 +12,7 @@ cache tier — the disk segment cache, the in-memory segment cache, the
 resolved-format cache and the proxy transfer metrics — plus the
 destructive maintenance actions for each.
 """
+import asyncio
 import time
 import logging
 
@@ -129,7 +130,8 @@ async def admin_cache(request: Request, response: Response):
     response.headers["Cache-Control"] = "private, no-store"
     logger.debug(f"Admin cache inspection served to {user}")
     return {
-        "segments": disk_cache_report(max_entries=config.ADMIN_SEGMENT_LIST_LIMIT),
+        "segments": await asyncio.to_thread(
+            disk_cache_report, max_entries=config.ADMIN_SEGMENT_LIST_LIMIT),
         "memory": memory_cache.get_stats(),
         "formats": await get_all_cached_formats(),
         "proxy": await proxy_metrics.snapshot(
@@ -141,7 +143,7 @@ async def admin_cache(request: Request, response: Response):
 async def admin_clear_segments(request: Request):
     """Delete every cached segment from disk."""
     user = require_admin(request)
-    result = clear_disk_cache()
+    result = await asyncio.to_thread(clear_disk_cache)
     logger.info(
         f"Admin {user} cleared the segment cache: "
         f"{result['removed']} files, {result['freed_bytes']} bytes"

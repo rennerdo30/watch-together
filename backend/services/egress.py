@@ -881,7 +881,10 @@ class EgressManager:
             proxy=proxy_url,
             follow_redirects=False,
             timeout=httpx.Timeout(connect=10.0, read=300.0, write=10.0, pool=None),
-            limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
+            limits=httpx.Limits(
+                max_connections=config.UPSTREAM_MAX_CONNECTIONS,
+                max_keepalive_connections=config.UPSTREAM_MAX_KEEPALIVE_CONNECTIONS,
+                keepalive_expiry=config.UPSTREAM_KEEPALIVE_SECONDS),
         )
         # Tag HTTP/HTTPS proxies so services/upstream.py knows httpcore's
         # AsyncHTTPProxy requires the hostname URL for CONNECT + TLS SNI.

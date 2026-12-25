@@ -213,7 +213,7 @@ test('hls.js sends a playhead just past the live edge back; the edge-waiting con
   // window", and it seeks back to the sync position 6 s behind.
   expect(synchronizeAt(Stock, 30.016, [0, 30.016])).toBe(24);
 
-  const Waiting = edgeWaitingStreamController();
+  const Waiting = edgeWaitingStreamController(Hls);
   expect(Waiting).not.toBe(Stock);
   // Waiting at the end of the media just past the edge: left to wait.
   expect(synchronizeAt(Waiting, 30.016, [0, 30.016])).toBe(30.016);
@@ -230,7 +230,7 @@ test('an hls.js without the overridden method plays with its own controller and 
   console.warn = (...args: unknown[]) => { warnings.push(args); };
   try {
     prototype.synchronizeToLiveEdge = undefined;
-    expect(edgeWaitingStreamController()).toBe(Stock);
+    expect(edgeWaitingStreamController(Hls)).toBe(Stock);
     expect(warnings).toHaveLength(1);
   } finally {
     prototype.synchronizeToLiveEdge = original;
