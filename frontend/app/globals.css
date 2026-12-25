@@ -50,7 +50,12 @@
   /* Text */
   --text-primary: #f2f4f7;
   --text-secondary: #9ba3ae;
-  --text-muted: #6c7480;
+  /* 4.5:1 on every dark surface, chips included. */
+  --text-muted: #8c95a3;
+
+  /* The step small labels use. Tailwind's own is 3:1 on a raised surface. */
+  --color-neutral-500: #8c95a3;
+  --color-zinc-500: #8c95a3;
 
   /* Accent: the theme's dark-scheme pair, teal until a theme is applied. */
   --accent-primary: var(--theme-accent-dark, #2fc4b2);
@@ -166,11 +171,11 @@ html[data-theme="light"] {
   --color-violet-400: #5b5fd0;
   --color-emerald-400: #0f766e;
   --color-green-400: #15803d;
-  --color-amber-400: #a35a1e;
+  --color-amber-400: #8f4f17;
   --color-yellow-400: #8f6410;
   --color-red-400: #b52b2b;
   --color-rose-400: #b52b2b;
-  --color-blue-400: #1e5fd0;
+  --color-blue-400: #1d56bd;
   --color-purple-400: #5b5fd0;
 
   /* The pale steps are only ever used as text on a dark tinted panel
@@ -192,6 +197,21 @@ html[data-theme="light"] {
   --on-accent: var(--theme-on-dark, #04201c);
   --accent-glow: color-mix(in srgb, var(--accent-primary) 16%, transparent);
 
+  /* The scheme's own tokens too: titles and help text take their colour from
+     these, and were dark ink on the dark player menu in the light scheme. */
+  --bg-primary: #0a0b0d;
+  --bg-secondary: #101216;
+  --bg-tertiary: #14161a;
+  --bg-elevated: #1a1d22;
+  --text-primary: #f2f4f7;
+  --text-secondary: #9ba3ae;
+  --text-muted: #8c95a3;
+  --border-subtle: rgba(180, 196, 218, 0.08);
+  --border-default: rgba(180, 196, 218, 0.14);
+  --border-strong: rgba(180, 196, 218, 0.22);
+  --scrollbar-thumb: rgba(180, 196, 218, 0.12);
+  --scrollbar-thumb-hover: rgba(180, 196, 218, 0.24);
+
   --color-white: #ffffff;
   --color-black: #000000;
 
@@ -200,7 +220,7 @@ html[data-theme="light"] {
   --color-neutral-200: #d3d8e0;
   --color-neutral-300: #b6bdc8;
   --color-neutral-400: #9ba3ae;
-  --color-neutral-500: #7b8492;
+  --color-neutral-500: #8c95a3;
   --color-neutral-600: #5b6472;
   --color-neutral-700: #3d4451;
   --color-neutral-800: #262a31;
@@ -212,7 +232,7 @@ html[data-theme="light"] {
   --color-zinc-200: #d3d8e0;
   --color-zinc-300: #b6bdc8;
   --color-zinc-400: #9ba3ae;
-  --color-zinc-500: #7b8492;
+  --color-zinc-500: #8c95a3;
   --color-zinc-600: #5b6472;
   --color-zinc-700: #3d4451;
   --color-zinc-800: #262a31;

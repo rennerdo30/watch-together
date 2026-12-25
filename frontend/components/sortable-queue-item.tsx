@@ -25,6 +25,11 @@ interface ResolveResponse {
 const LIVE_BADGE_CLASSES =
     'absolute top-1 left-1 px-1.5 py-0.5 bg-[color:var(--accent-primary)] text-2xs font-semibold on-accent rounded';
 
+/** A row's icon button; bigger where it is pressed with a finger. */
+const ROW_ACTION = 'p-1 rounded-lg transition-all [@media(hover:none)]:p-2';
+/** Kept out of the way until the row is pointed at. A touch screen cannot point, so there it always shows. */
+const HOVER_ACTION = 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100';
+
 /** A row's length, in the corner of its thumbnail as video sites show it. */
 function LengthBadge({ seconds }: { seconds: number }) {
     return (
@@ -235,7 +240,7 @@ export function SortableQueueItem({
                     onClick={(e) => e.stopPropagation()}
                     onPointerDown={(e) => e.stopPropagation()}
                     onKeyDown={(e) => e.stopPropagation()}
-                    className="p-1 rounded-lg transition-all opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-neutral-400 hover:text-white hover:bg-white/10"
+                    className={`${ROW_ACTION} ${HOVER_ACTION} text-neutral-400 hover:text-white hover:bg-white/10`}
                     title={`Open on ${displayHost(item.original_url)}`}
                     aria-label={`Open ${item.title} on ${displayHost(item.original_url)}`}
                 >
@@ -248,9 +253,9 @@ export function SortableQueueItem({
                             e.stopPropagation();
                             onPin(index);
                         }}
-                        className={`p-1 rounded-lg transition-all ${item.pinned
+                        className={`${ROW_ACTION} ${item.pinned
                             ? "text-amber-400 bg-amber-500/10"
-                            : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-neutral-400 hover:text-amber-400 hover:bg-amber-500/10"
+                            : `${HOVER_ACTION} text-neutral-400 hover:text-amber-400 hover:bg-amber-500/10`
                             }`}
                         title={item.pinned ? "Unpin (won't auto-remove)" : "Pin (won't auto-remove)"}
                         aria-label={item.pinned ? `Unpin ${item.title}` : `Pin ${item.title}`}
@@ -266,9 +271,9 @@ export function SortableQueueItem({
                         onRemove(index);
                     }}
                     disabled={isActive || isLoading}
-                    className={`p-1 rounded-lg transition-all ${isActive
+                    className={`${ROW_ACTION} ${isActive
                         ? "opacity-30 cursor-not-allowed text-neutral-600"
-                        : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-neutral-400 hover:text-red-400 hover:bg-red-500/10"
+                        : `${HOVER_ACTION} text-neutral-400 hover:text-red-400 hover:bg-red-500/10`
                         }`}
                     title={isActive ? "Cannot remove currently playing" : "Remove from queue"}
                     aria-label={`Remove ${item.title} from the queue`}

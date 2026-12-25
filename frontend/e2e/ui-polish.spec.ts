@@ -1,4 +1,6 @@
 import { test, expect, type Locator } from '@playwright/test';
+import { stubAdaptiveStream } from './adaptive-fixture';
+import { openPlayerSettings } from './player-settings';
 
 /**
  * Small room-page defects from the UI pass, each pinned so it stays fixed.
@@ -8,6 +10,9 @@ import { test, expect, type Locator } from '@playwright/test';
  * - The light scheme remapped Tailwind's `-400` text steps but not the pale
  *   `-100`..`-300` ones, so the extension hint, every warning line and the
  *   error text were near-white on a light page.
+ * - Titles in the player's settings menu, which is dark in both schemes, were
+ *   dark ink in the light one; small grey labels were too faint in the dark one.
+ * - Queue row actions only appeared on hover, so a touch screen had none.
  * - A moderator was labelled "AGENT" in the audience list.
  */
 
@@ -91,4 +96,47 @@ test('the audience list names roles in words a viewer recognises', async ({ brow
   await expect(panel.getByText('Moderator', { exact: true })).toBeVisible();
   await expect(panel.getByText('Admin', { exact: true })).toBeVisible();
   await expect(panel.getByText(/^(AGENT|ADMIN)$/)).toHaveCount(0);
+});
+
+/** WCAG AA for small text. */
+const READABLE_CONTRAST = 4.5;
+/** The lightest surface small text sits on in the dark scheme (`--bg-elevated`), as luminance. */
+const DARK_SURFACE_LUMINANCE = 0.0123;
+
+for (const scheme of ['light', 'dark']) {
+  test(`the player's settings menu is readable in the ${scheme} scheme`, async ({ page }) => {
+    const url = 'https://youtu.be/menu-contrast';
+    await page.addInitScript((mode) => localStorage.setItem('wt_color_mode', mode), scheme);
+    await stubAdaptiveStream(page, url);
+    await page.goto(`/room/${uniqueRoomId('menu')}?user=${encodeURIComponent(freshUser('menu'))}`);
+    await expect(page.getByLabel('Connected to the room')).toBeVisible({ timeout: 15_000 });
+    await page.getByPlaceholder('Paste video URL...').fill(url);
+    await page.getByPlaceholder('Paste video URL...').press('Enter');
+    await expect(page.locator('video')).toBeVisible();
+    await openPlayerSettings(page, 'Sound');
+    const menu = page.getByRole('dialog', { name: 'Player settings' });
+    for (const text of ['Normalize volume', 'Quiet dialogue gets louder and loud action quieter.']) {
+      const ink = await luminance(menu.getByText(text, { exact: true }));
+      expect((ink + 0.05) / (DARK_SURFACE_LUMINANCE + 0.05), text).toBeGreaterThan(READABLE_CONTRAST);
+    }
+  });
+}
+
+test('queue rows show their actions on a touch screen', async ({ browser }) => {
+  const url = 'https://youtu.be/touch-queue';
+  const context = await browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  await stubAdaptiveStream(page, url);
+  await page.goto(`/room/${uniqueRoomId('touch')}?user=${encodeURIComponent(freshUser('touch'))}`);
+  await expect(page.getByLabel('Connected to the room')).toBeVisible({ timeout: 15_000 });
+  await page.getByPlaceholder('Paste video URL...').fill(url);
+  await page.getByPlaceholder('Paste video URL...').press('Enter');
+  for (const name of [/^Pin /, /^Open .* on /]) {
+    const action = page.getByLabel(name).first();
+    await expect(action).toHaveCSS('opacity', '1');
+    const box = (await action.boundingBox())!;
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(24);
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+  }
+  await context.close();
 });

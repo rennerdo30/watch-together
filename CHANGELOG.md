@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Readable menus, and queue actions on phones
+
+- In the light scheme the titles in the player's settings menu were dark text
+  on its dark background. They are light again, whatever the scheme.
+- Small grey text (help, addresses, counts, times) in the dark scheme, and role
+  badges in the light one, now meet the 4.5:1 contrast guideline.
+- Touch screens show a queue row's open, pin and remove buttons, and an admin's
+  role buttons in the audience list. They used to wait for a pointer to hover.
+
 ### Video enhancement picks a better model when the GPU has room
 
 - Enhancement used the smallest neural model on every device. It now starts
