@@ -1570,7 +1570,7 @@ export default function RoomPage() {
                                     setTimeout(() => setIsCopyingDebug(false), COPY_FEEDBACK_DURATION_MS);
                                     toast.success("Debug info copied");
                                 }}
-                                className="absolute top-2 right-2 p-1.5 rounded-md bg-neutral-900/50 hover:bg-neutral-800 border border-neutral-800 text-neutral-400 hover:text-white transition-all opacity-0 focus-visible:opacity-100 group-hover/debug:opacity-100 flex items-center gap-1.5"
+                                className="absolute top-2 right-2 p-1.5 rounded-md bg-neutral-900/50 hover:bg-neutral-800 border border-neutral-800 text-neutral-400 hover:text-white transition-all opacity-0 focus-visible:opacity-100 group-hover/debug:opacity-100 [@media(hover:none)]:opacity-100 flex items-center gap-1.5"
                                 title="Copy diagnostics"
                                 aria-label="Copy diagnostics to the clipboard"
                             >
@@ -2142,7 +2142,7 @@ export default function RoomPage() {
                                     return (
                                         <div key={m.email} className="group flex items-center gap-3 rounded-lg px-2 py-1.5 hover:bg-white/5">
                                             <div className="relative shrink-0">
-                                                <div aria-hidden="true" className="flex h-8 w-8 items-center justify-center rounded-full bg-[color:var(--accent-glow)] text-xs font-semibold text-[color:var(--accent-primary)]">
+                                                <div aria-hidden="true" className="flex h-8 w-8 items-center justify-center rounded-full bg-[color:var(--accent-glow)] text-xs font-semibold text-white">
                                                     {displayName(m.email).charAt(0).toUpperCase()}
                                                 </div>
                                                 <span aria-hidden="true" className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[color:var(--bg-secondary)] bg-emerald-500" />
@@ -2158,7 +2158,7 @@ export default function RoomPage() {
                                             </div>
 
                                             {isAdmin && currentUser !== m.email && (
-                                                <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                                                <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
                                                     {role !== 'admin' && (
                                                         <button
                                                             type="button"
