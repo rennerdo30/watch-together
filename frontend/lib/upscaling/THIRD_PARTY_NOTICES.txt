@@ -1,7 +1,7 @@
 Client-side video enhancement dependencies
 
-WebSR 0.0.16: https://github.com/sb2702/websr
-Includes small CNN weights for animation and live action and the MobileNetV3 content classifier.
+WebSR 0.2.0: https://github.com/sb2702/websr
+Includes CNN weights for live action and the MobileNetV3 content classifier.
 
 MIT License
 
@@ -26,7 +26,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 Anime4K: https://github.com/bloc97/Anime4K
-Original animation CNN and weights.
+CNN architectures (small, medium, large) and the original animation weights.
 
 MIT License
 

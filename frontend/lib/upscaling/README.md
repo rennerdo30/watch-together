@@ -12,8 +12,9 @@ no inference endpoint, frame upload, runtime CDN or vendor-specific SDK.
 
 Runtime checks apply equally to AMD, NVIDIA, Intel, Apple Silicon and mobile GPUs:
 
-- WebGPU plus transferable OffscreenCanvas: small Anime4K CNN, using WebSR's
-  animation or live-action weights, at 2× source resolution.
+- WebGPU plus transferable OffscreenCanvas: an Anime4K CNN, with Anime4K's
+  animation or WebSR's live-action weights, at 2× source resolution. The size of
+  the network follows what the device can afford; see below.
 - Otherwise, or after neural failure/overload: WebGL 2 bicubic scaling with
   restrained sharpening. This is a spatial filter, not FSR or neural reconstruction.
 - No usable GPU, inaccessible frames, or sustained spatial overload: original
@@ -32,6 +33,35 @@ may remain playable while rejecting processing; original playback continues.
 Protected media and native captions bypass enhancement. Recognized HDR transfer
 functions also bypass the 8-bit pipeline; browsers vary in exposing this metadata,
 so HDR fidelity is not certified by the beta.
+
+## Which network
+
+Every viewer starts on the small network. After 30 steady frames the median
+frame time decides whether the next one would stay inside 75% of the time limit
+(65% of the frame interval, at most 40 ms); if so it is loaded and measured in
+turn. One that proves too slow is taken back and not tried again until the
+picture size changes. Animation goes small, medium, large (large up to 720p
+only); General stops at medium.
+
+Measured on an Apple M6, 720p input, and scored against the 1080p original after
+shrinking to 540p and compressing (H.264, CRF 25). VMAF NEG does not reward
+sharpening, plain VMAF does. Eight clips, six frames each: three drawn, two
+computer-generated, three live action.
+
+| Network | ms per frame | Drawn NEG / VMAF | CG NEG / VMAF | Live NEG / VMAF |
+|---|---|---|---|---|
+| bicubic scaling | – | 81.9 / 84.1 | 77.5 / 79.8 | 79.6 / 81.8 |
+| small, animation | 1.6 | 85.6 / 88.8 | 80.9 / 83.8 | 82.2 / 85.0 |
+| medium, animation | 5.3 | 85.8 / 93.4 | 81.7 / 89.0 | 82.7 / 88.3 |
+| large, animation | 14 | 86.3 / 93.0 | 82.8 / 88.7 | 83.7 / 88.6 |
+| small, live action | 1.6 | 85.1 / 88.7 | 79.9 / 83.6 | 82.1 / 85.5 |
+| medium, live action | 5.3 | 85.4 / 92.6 | 81.2 / 87.8 | 82.6 / 88.3 |
+| large, live action | 14 | 85.7 / 93.2 | 81.6 / 88.7 | 82.8 / 88.6 |
+| `websr/cnn-m` | 42 | 82.0 / 97.5 | 78.4 / 93.5 | 78.7 / 90.6 |
+| `websr/cnn-l` | 112 | 82.0 / 97.6 | 77.8 / 94.3 | 77.7 / 90.7 |
+
+WebSR's own larger networks (and `websr/gan-s`) are too slow for playback, and
+score below the small network on NEG: much of their gain is added sharpness.
 
 ## Automatic selection
 
@@ -58,22 +88,23 @@ work. Spatial GPU fences yield instead of blocking playback with gl.finish().
 
 One neural worker owns one WebSR global context. It rebuilds model resources on
 dimension/content changes, releases owned textures and buffers, and retains the
-GPU device. This avoids upstream's resize path, which destroys the device it
-then attempts to reuse. First/last pipelines compile once per model rather than
-every frame. Validation errors and device loss trigger fallback.
+GPU device. Validation errors and device loss trigger fallback.
 
 ## Asset build and upstream fixes
 
 `npm run build:upscaling` runs before dev and production builds. It generates
-`public/upscaling/v1/` from lockfile-pinned npm dependencies without downloading
-models at build time. Docker already copies these public assets. Generated files
+`public/upscaling/v2/` from lockfile-pinned npm dependencies and the model files
+in `models/`, without downloading anything. WebSR's npm package has carried no
+weights since 0.1; those here come from its v0.2.0 tag, and the build checks
+them against `models/SHA256SUMS`. Docker already copies these public assets. Generated files
 are ignored in Git. Keep THIRD_PARTY_NOTICES.txt with distributed assets.
 
-The build bundles WebSR's TypeScript source instead of its eval-based development
-bundle. Checked build transforms cover non-multiple-of-eight frame sizes, guard
-excess invocations, prevent convolution buffer reads from wrapping across rows,
-and clamp display sampling at edges. Source mismatch fails the build so dependency
-upgrades cannot silently discard fixes. Review these transforms when upgrading.
+`scripts/websr-patches.mjs` fixes the picture's edges in WebSR's published bundle:
+convolutions repeat the edge pixel instead of reading the neighbouring row or
+black, and display sampling is clamped. A bundle the patches do not fit fails the
+build, so dependency upgrades cannot silently discard them. The worker also asks
+for a buffer budget that never splits a picture into tiles, because a tile at the
+picture's edge reads black beyond it.
 
 Classic workers are intentional: LiteRT uses importScripts and resolves WASM
 relative to the worker URL. Runtime files must live alongside the worker. Bump
