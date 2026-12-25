@@ -3,7 +3,6 @@ import { AudioLines, Check, ChevronLeft, ChevronRight, Film, Languages, Sparkles
 import { SettingRow, Switch } from '@/components/settings-ui';
 import { parseFramegenMode, type FramegenMode } from '@/lib/framegen/policy';
 import { parseQualityMode, type QualityMode } from '@/lib/quality-mode';
-import { parseUpscaleMode, type UpscaleMode } from '@/lib/upscaling/policy';
 import { cn } from '@/lib/utils';
 import type { ShakaAudioTrack } from './player/hooks';
 
@@ -40,13 +39,6 @@ const QUALITY_MODE_HELP: Record<QualityMode, string> = {
     saver: 'Never sharper than the player shows, and one step lower when in doubt.',
 };
 
-const ENHANCEMENT_LABELS: Record<UpscaleMode, string> = {
-    off: 'Off',
-    auto: 'Auto',
-    animation: 'Animation',
-    general: 'Live action',
-};
-
 export interface PlayerSettingsMenuProps {
     onClose: () => void;
     currentQuality: number;
@@ -67,8 +59,8 @@ export interface PlayerSettingsMenuProps {
     onNightModeGainChange?: (val: number) => void;
     monoAudio?: boolean;
     onToggleMono?: () => void;
-    enhancementMode: UpscaleMode;
-    onEnhancementModeChange?: (mode: UpscaleMode) => void;
+    enhancementActive: boolean;
+    onToggleEnhancement?: () => void;
     enhancementStatus?: string;
     framegenMode: FramegenMode;
     onFramegenModeChange?: (mode: FramegenMode) => void;
@@ -150,7 +142,7 @@ function MainPage(props: PlayerSettingsMenuProps & { onOpen: (page: Page) => voi
         props.monoAudio && 'Mono',
     ].filter(Boolean).join(', ') || 'Standard';
     const picture = [
-        props.enhancementMode !== 'off' && ENHANCEMENT_LABELS[props.enhancementMode],
+        props.enhancementActive && 'Enhanced',
         props.framegenMode !== 'off' && `${props.framegenMode} fps`,
     ].filter(Boolean).join(' · ') || 'Off';
     const track = audioTracks.find((t) => t.index === currentAudioTrack);
@@ -166,7 +158,7 @@ function MainPage(props: PlayerSettingsMenuProps & { onOpen: (page: Page) => voi
             {(props.onToggleNormalization || props.onToggleNightMode || props.onToggleMono) && (
                 <MenuRow icon={<AudioLines />} label="Sound" value={sound} onClick={() => onOpen('sound')} />
             )}
-            {(props.onEnhancementModeChange || props.onFramegenModeChange) && (
+            {(props.onToggleEnhancement || props.onFramegenModeChange) && (
                 <MenuRow icon={<Sparkles />} label="Picture" value={picture} beta onClick={() => onOpen('picture')} />
             )}
             {props.onSyncThresholdChange && props.syncThreshold !== undefined && (
@@ -368,27 +360,18 @@ function SoundPage(props: PlayerSettingsMenuProps) {
     );
 }
 
-function PicturePage({ enhancementMode, onEnhancementModeChange, enhancementStatus, framegenMode, onFramegenModeChange, framegenStatus }: PlayerSettingsMenuProps) {
-    const enhancementId = useId();
+function PicturePage({ enhancementActive, onToggleEnhancement, enhancementStatus, framegenMode, onFramegenModeChange, framegenStatus }: PlayerSettingsMenuProps) {
     const framegenId = useId();
     return (
         <div className="divide-y divide-white/10 px-2.5">
-            {onEnhancementModeChange && (
-                <SettingRow className="py-3" title={<>Video enhancement <BetaBadge /></>} htmlFor={enhancementId}>
-                    <select
-                        id={enhancementId}
-                        aria-label="Video enhancement (beta)"
-                        value={enhancementMode}
-                        onChange={(event) => onEnhancementModeChange(parseUpscaleMode(event.target.value))}
-                        className={SELECT_CLASS}
-                    >
-                        <option value="off">Off</option>
-                        <option value="auto">Auto: detect the content</option>
-                        <option value="animation">Animation</option>
-                        <option value="general">Live action</option>
-                    </select>
-                    <Help>Sharpens the picture on your device only. May use more battery.</Help>
-                    {enhancementMode !== 'off' && <Status label="Video enhancement status">{enhancementStatus}</Status>}
+            {onToggleEnhancement && (
+                <SettingRow
+                    className="py-3"
+                    title={<>Video enhancement <BetaBadge /></>}
+                    description="Sharpens the picture on your device only. May use more battery."
+                    control={<Switch checked={enhancementActive} onChange={onToggleEnhancement} label="Video enhancement (beta)" />}
+                >
+                    {enhancementActive && <Status label="Video enhancement status">{enhancementStatus}</Status>}
                 </SettingRow>
             )}
             {onFramegenModeChange && (

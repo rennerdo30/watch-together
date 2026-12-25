@@ -1,6 +1,6 @@
 /// <reference types="@webgpu/types" />
 import WebSR from '@websr/websr';
-import { ASSET_ROOT, neuralFits, neuralModel, type ContentMode, type NetworkSize } from './policy';
+import { ASSET_ROOT, neuralFits, neuralModel, type NetworkSize } from './policy';
 
 // Bundled with the fixes in scripts/websr-patches.mjs.
 // One worker owns one instance: WebSR's global context cannot cross players.
@@ -21,7 +21,7 @@ const UNTILED = { tier: 3, isMobile: false, type: 'ASSUMED', fps: 0, gpu: '' };
 let busy = false;
 
 async function reset() {
-  // Keep the device alive across content and resolution changes: upstream's
+  // Keep the device alive across network and resolution changes: upstream's
   // destroy() ends the device, and its cleanup() leaves the layers' own buffers.
   if (model?.context) {
     model.context.cleanup();
@@ -32,7 +32,7 @@ async function reset() {
   key = '';
 }
 
-async function initialize(width: number, height: number, mode: ContentMode, size: NetworkSize) {
+async function initialize(width: number, height: number, size: NetworkSize) {
   if (!neuralFits(width, height)) throw new Error('Source exceeds neural processing budget');
   await reset();
   if (!gpu) throw new Error('WebGPU unavailable');
@@ -51,7 +51,7 @@ async function initialize(width: number, height: number, mode: ContentMode, size
       if (device === ownedDevice) self.postMessage({ type: 'fatal', error: 'GPU rendering failed' });
     });
   }
-  const { network, file } = neuralModel(size, mode);
+  const { network, file } = neuralModel(size);
   if (!weights.has(file)) {
     const response = await fetch(`${ASSET_ROOT}/${file}`, { signal: AbortSignal.timeout(15_000) });
     if (!response.ok) throw new Error('Enhancement model could not be loaded');
@@ -66,12 +66,12 @@ async function initialize(width: number, height: number, mode: ContentMode, size
     scopeError = await device.popErrorScope();
   }
   if (scopeError) throw new Error(scopeError.message);
-  key = `${width}:${height}:${mode}:${size}`;
+  key = `${width}:${height}:${size}`;
 }
 
 self.onmessage = async (event: MessageEvent) => {
-  const { id, type, frame, mode, size } = event.data as {
-    id: number; type: string; frame?: VideoFrame | ImageBitmap; mode: ContentMode; size: NetworkSize; canvas?: OffscreenCanvas;
+  const { id, type, frame, size } = event.data as {
+    id: number; type: string; frame?: VideoFrame | ImageBitmap; size: NetworkSize; canvas?: OffscreenCanvas;
   };
   if (type === 'dispose') { await reset(); device?.destroy(); self.close(); return; }
   if (type === 'init') { canvas = event.data.canvas; self.postMessage({ id }); return; }
@@ -82,9 +82,9 @@ self.onmessage = async (event: MessageEvent) => {
     // A VideoFrame is sampled in place (importExternalTexture); a bitmap is copied.
     const width = frame instanceof VideoFrame ? frame.displayWidth : frame.width;
     const height = frame instanceof VideoFrame ? frame.displayHeight : frame.height;
-    const nextKey = `${width}:${height}:${mode}:${size}`;
+    const nextKey = `${width}:${height}:${size}`;
     const changed = nextKey !== key;
-    if (changed) await initialize(width, height, mode, size);
+    if (changed) await initialize(width, height, size);
     const start = performance.now();
     await model!.render(frame);
     // render() only submits commands. Wait for actual GPU completion, bounding

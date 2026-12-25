@@ -1,4 +1,4 @@
-export interface WorkerResult { ms?: number; changed?: boolean; probability?: number }
+export interface WorkerResult { ms?: number; changed?: boolean }
 
 /** One request at a time; deadlines prevent a hung GPU/model from hanging UI. */
 export class LocalWorker {

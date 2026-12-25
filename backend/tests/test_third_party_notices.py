@@ -76,9 +76,8 @@ def test_bundled_versions_in_the_notices_match_the_pins():
     # Dependabot bumps package.json; a notice naming the old version is wrong.
     import json
     deps = json.loads(_read("frontend/package.json"))["dependencies"]
-    for package, label in (("@litertjs/core", "LiteRT.js"), ("@websr/websr", "WebSR"), ("framegen", "Framegen")):
+    for package, label in (("@websr/websr", "WebSR"), ("framegen", "Framegen")):
         version = deps[package].lstrip("^~")
         assert f"{version}" in NOTICES.read_text(encoding="utf-8"), f"{label} {version} in THIRD_PARTY_NOTICES.md"
     upscaling = _read("frontend/lib/upscaling/THIRD_PARTY_NOTICES.txt")
-    assert f"LiteRT.js {deps['@litertjs/core']}" in upscaling
     assert f"WebSR {deps['@websr/websr']}" in upscaling

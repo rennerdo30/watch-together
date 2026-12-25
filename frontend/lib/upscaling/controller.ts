@@ -1,4 +1,4 @@
-import { ASSET_ROOT, ContentSelection, NetworkLadder, RenderBudget, neuralFits, outputSize, type ContentMode, type UpscaleMode } from './policy';
+import { ASSET_ROOT, NetworkLadder, RenderBudget, neuralFits, outputSize } from './policy';
 import { LocalWorker } from './worker-client';
 import { SpatialRenderer } from './spatial';
 import { CONTENTION_PROBE_MS, GPU_BUSY_MESSAGE, GpuContention } from '@/lib/gpu-contention';
@@ -7,7 +7,6 @@ export interface EnhancementStatus {
   state: 'off' | 'starting' | 'active' | 'idle' | 'unavailable';
   message: string;
   backend?: 'neural' | 'spatial';
-  content?: ContentMode;
   /** Stepped aside because another app is using the GPU heavily. */
   busyGpu?: boolean;
 }
@@ -23,12 +22,6 @@ export class EnhancementController {
   private usesVideoCallback = false;
   private renderer?: LocalWorker | SpatialRenderer;
   private canvas?: HTMLCanvasElement;
-  private classifier?: LocalWorker;
-  private classifying = false;
-  private classificationFailed = false;
-  private lastClassification = -Infinity;
-  private selection = new ContentSelection();
-  private content: ContentMode;
   private allowNeural = true;
   private stopped = false;
   private budget = new RenderBudget();
@@ -47,11 +40,9 @@ export class EnhancementController {
   private protectedContent = false;
   private cleanups: (() => void)[] = [];
   private lastStatus = '';
-  private sampleCanvas?: HTMLCanvasElement;
 
   constructor(private video: HTMLVideoElement, private host: HTMLDivElement,
-    private mode: Exclude<UpscaleMode, 'off'>, private notify: (status: EnhancementStatus) => void) {
-    this.content = mode === 'animation' ? 'animation' : 'general';
+    private notify: (status: EnhancementStatus) => void) {
     this.report('starting', 'Preparing enhancement on this device…');
     const on = (target: EventTarget, name: string, listener: () => void) => {
       target.addEventListener(name, listener); this.cleanups.push(() => target.removeEventListener(name, listener));
@@ -73,9 +64,7 @@ export class EnhancementController {
     on(video, 'encrypted', () => { this.protectedContent = true; invalidate(); });
     on(video.textTracks, 'change', invalidate);
     on(document, 'visibilitychange', () => {
-      if (document.hidden) {
-        this.releaseRenderer(); this.classifier?.dispose(); this.classifier = undefined;
-      }
+      if (document.hidden) this.releaseRenderer();
       invalidate();
     });
     const resize = new ResizeObserver(invalidate); resize.observe(host);
@@ -87,7 +76,7 @@ export class EnhancementController {
   private report(state: EnhancementStatus['state'], message: string, busyGpu = false) {
     if (this.disposed) return;
     const backend = this.renderer instanceof LocalWorker ? 'neural' : this.renderer ? 'spatial' : undefined;
-    const status: EnhancementStatus = { state, message, backend, content: this.content, busyGpu };
+    const status: EnhancementStatus = { state, message, backend, busyGpu };
     const key = JSON.stringify(status);
     if (key !== this.lastStatus) { this.lastStatus = key; this.notify(status); }
   }
@@ -154,7 +143,6 @@ export class EnhancementController {
 
   private fail(message: string) {
     this.stopped = true; this.epoch++; this.cancelFrame(); this.releaseRenderer();
-    this.classifier?.dispose(); this.classifier = undefined;
     this.report('unavailable', message);
   }
 
@@ -180,35 +168,6 @@ export class EnhancementController {
         void this.draw();
       });
     } else this.callback = requestAnimationFrame(() => { this.callback = undefined; void this.draw(); });
-  }
-
-  private async classify() {
-    if (this.mode !== 'auto' || this.classifying || this.classificationFailed || this.video.paused ||
-      performance.now() - this.lastClassification < 5000) return;
-    this.classifying = true; this.lastClassification = performance.now();
-    const epoch = this.epoch;
-    try {
-      this.sampleCanvas ??= document.createElement('canvas');
-      this.sampleCanvas.width = this.sampleCanvas.height = 224;
-      const context = this.sampleCanvas.getContext('2d', { willReadFrequently: true });
-      if (!context) throw new Error('Frame sampling unavailable');
-      // Match the classifier's documented center-crop preprocessing. Resize
-      // only sources smaller than its input, never read back a full video frame.
-      const size = Math.min(224, this.video.videoWidth, this.video.videoHeight);
-      context.drawImage(this.video, (this.video.videoWidth - size) / 2, (this.video.videoHeight - size) / 2,
-        size, size, 0, 0, 224, 224);
-      const pixels = context.getImageData(0, 0, 224, 224).data;
-      this.classifier ??= new LocalWorker(`${ASSET_ROOT}/classifier.worker.js`);
-      const result = await this.classifier.request({ pixels }, [pixels.buffer], 30_000);
-      if (!this.disposed && epoch === this.epoch && result.probability !== undefined) {
-        this.content = this.selection.observe(result.probability, performance.now());
-      }
-    } catch {
-      if (!this.disposed && epoch === this.epoch) {
-        this.classificationFailed = true; this.content = 'general';
-        this.classifier?.dispose(); this.classifier = undefined;
-      }
-    } finally { this.classifying = false; }
   }
 
   private async draw() {
@@ -247,15 +206,14 @@ export class EnhancementController {
         // Ownership is transferred. The worker closes every submitted frame.
         const pictureSize = `${bitmap.displayWidth}:${bitmap.displayHeight}`;
         if (pictureSize !== this.ladderSize) { this.ladder.reset(); this.ladderSize = pictureSize; }
-        this.ladder.fit(this.content);
-        const key = `${pictureSize}:${this.content}:${this.ladder.size}`;
+        const key = `${pictureSize}:${this.ladder.size}`;
         // Another network has another cost; what was learned about the last one is void.
         if (key !== this.neuralKey && !probing) { this.contention.rebase(); this.budget = new RenderBudget(); }
-        const result = await renderer.request({ type: 'render', frame: bitmap, mode: this.content, size: this.ladder.size },
+        const result = await renderer.request({ type: 'render', frame: bitmap, size: this.ladder.size },
           [bitmap], key === this.neuralKey ? 1500 : 20_000);
         this.neuralKey = key;
         changed = result.changed ?? false;
-      } else await renderer.render(this.video, size.width, size.height, this.content === 'animation');
+      } else await renderer.render(this.video, size.width, size.height);
       if (this.disposed || epoch !== this.epoch) return;
       const elapsed = performance.now() - start;
       this.lastTime = sourceTime;
@@ -275,7 +233,7 @@ export class EnhancementController {
         return;
       }
       if (renderer instanceof LocalWorker && !changed && !probing && !this.video.paused && !this.contention.slowerThanIdle) {
-        this.ladder.observe(elapsed, this.frameInterval, this.video.videoWidth * this.video.videoHeight, this.content);
+        this.ladder.observe(elapsed, this.frameInterval, this.video.videoWidth * this.video.videoHeight);
       }
       // Never cover a seek, a native presentation mode, or moving video with
       // an old frame produced by a slow initialization/inference.
@@ -283,12 +241,8 @@ export class EnhancementController {
         this.hide(); this.report('starting', 'Adjusting enhancement to this device…');
       } else {
         this.canvas!.style.visibility = 'visible';
-        const name = this.content === 'animation' ? 'Animation' : 'General';
-        const method = renderer instanceof LocalWorker ? 'AI 2×' : 'lightweight';
-        const detail = this.mode === 'auto' ? this.classificationFailed ? ' · automatic detection unavailable' : ' · automatic selection' : '';
-        this.report('active', `${name} · ${method}${detail}`);
+        this.report('active', renderer instanceof LocalWorker ? 'Active: AI 2×' : 'Active: lightweight sharpening');
       }
-      void this.classify();
     } catch (error) {
       if (this.disposed || epoch !== this.epoch) return;
       if (error instanceof DOMException && error.name === 'SecurityError') this.fail('This source does not allow local frame processing; original playback continues');
@@ -304,7 +258,6 @@ export class EnhancementController {
   dispose() {
     this.disposed = true; this.epoch++; this.cancelFrame();
     this.cleanups.forEach(cleanup => cleanup());
-    this.releaseRenderer(); this.classifier?.dispose(); this.classifier = undefined;
-    this.sampleCanvas = undefined;
+    this.releaseRenderer();
   }
 }

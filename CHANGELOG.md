@@ -9,10 +9,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Video enhancement picks a better model when the GPU has room
 
 - Enhancement used the smallest neural model on every device. It now starts
-  there, measures it, and moves up to the medium and (for animation, up to 720p)
-  large model while they fit the time between frames. On test clips that gave
-  about 3 to 5 more VMAF points than before. One that turns out too slow is
+  there, measures it, and moves up to the medium and (up to 720p) large model
+  while they fit the time between frames. On test clips that gave about 3 to 5
+  more VMAF points than before. One that turns out too slow is
   taken back.
+- Video enhancement is now a switch instead of Auto, Animation and Live action.
+  On 27 test clips the animation model did as well as the live-action one on
+  every kind of content, so there is nothing left to choose or detect, and the
+  content detector (a 13 MB download in Auto) is gone. The setting starts off
+  once more for anyone who had picked one of the old modes.
 - WebSR is updated to 0.2.0, using its published bundle. The new package has no
   model files; the ones in use are kept in the repository and checked against
   their checksums at build time.
