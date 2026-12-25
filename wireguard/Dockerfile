@@ -1,5 +1,5 @@
 # Userspace WireGuard -> SOCKS5 exit sidecar (no CAP_NET_ADMIN or /dev/net/tun required).
-FROM alpine:3.25.0
+FROM alpine:3.25.1
 
 ARG TARGETARCH
 ARG WIREPROXY_VERSION=v1.1.3
