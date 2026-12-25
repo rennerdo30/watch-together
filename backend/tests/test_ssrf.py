@@ -109,7 +109,6 @@ def test_redirects_are_validated_per_hop():
     """The fetch path follows redirects itself so every hop is checked."""
     import main as main_module
 
-    assert hasattr(main_module, "resolve_upstream")
     assert hasattr(main_module, "open_upstream_stream")
 
 

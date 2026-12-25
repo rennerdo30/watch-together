@@ -236,19 +236,21 @@ class TestWarmingAPosition:
         url, table = probed_stream
         warmed = []
 
-        async def record(client, target, start, end, is_audio=False, identity=None):
-            warmed.append((target, start, end, is_audio, identity))
+        async def record(client, target, start, end, is_audio=False):
+            warmed.append((target, start, end, is_audio))
 
         monkeypatch.setattr(prewarm, "prefetch_bytes", record)
-        prewarm.warm_position(object(), _ladder(url), 4.5, identity="owner@example.com")
+        video = {**_ladder(url), "original_url": "https://youtu.be/x", "resolved_by": "owner@example.com"}
+        prewarm.warm_position(object(), video, 4.5)
         await prewarm.drain()
 
         # The last subsegment of the fixture: one span, and nothing past it.
         assert len(warmed) == 1
-        target, start, end, _is_audio, identity = warmed[0]
+        target, start, end, _is_audio = warmed[0]
         assert target == url
         assert start == table.offset_at(4.5) == table.offsets[2]
-        assert identity == "owner@example.com"
+        # Fetched as whoever resolved it, which the warm records itself.
+        assert stream_owner.owner_of(url) == "owner@example.com"
 
     async def test_the_spans_warmed_are_exactly_what_a_player_requests(
             self, probed_stream, monkeypatch):
@@ -260,7 +262,7 @@ class TestWarmingAPosition:
         url, table = probed_stream
         warmed = []
 
-        async def record(client, target, start, end, is_audio=False, identity=None):
+        async def record(client, target, start, end, is_audio=False):
             warmed.append((start, end))
 
         monkeypatch.setattr(prewarm, "prefetch_bytes", record)
@@ -291,7 +293,7 @@ class TestWarmingAPosition:
 
         warmed = []
 
-        async def record(client, target, start, end, is_audio=False, identity=None):
+        async def record(client, target, start, end, is_audio=False):
             warmed.append((target, is_audio, end - start + 1))
 
         monkeypatch.setattr(prewarm, "prefetch_bytes", record)
@@ -308,7 +310,7 @@ class TestWarmingAPosition:
         url, _table = probed_stream
         started = []
 
-        async def slow(client, target, start, end, is_audio=False, identity=None):
+        async def slow(client, target, start, end, is_audio=False):
             started.append(target)
 
         monkeypatch.setattr(prewarm, "prefetch_bytes", slow)
@@ -537,12 +539,12 @@ def _resolve(deadline: float, title: str = "next") -> dict:
 NEXT_URL = "https://youtu.be/next"
 
 
-async def _no_warm(client, urls, seconds, identity):
+async def _no_warm(client, urls, seconds):
     return None
 
 
 def _recording_warm(into: list):
-    async def record(client, urls, seconds, identity):
+    async def record(client, urls, seconds):
         into.append(list(urls))
     return record
 CURRENT_URL = "https://youtu.be/now"
@@ -863,7 +865,7 @@ class TestSpeculationIsQuiet:
             async def aclose(self):
                 return None
 
-        async def refuse(client, url, headers=None, max_redirects=3):
+        async def refuse(client, url, headers=None, max_redirects=3, **_):
             return Refused(), None
 
         monkeypatch.setattr(manifest_service, "open_upstream_stream", refuse)
@@ -892,7 +894,7 @@ class TestSpeculationIsQuiet:
             async def aclose(self):
                 return None
 
-        async def refuse(client, url, headers=None, max_redirects=3):
+        async def refuse(client, url, headers=None, max_redirects=3, **_):
             return Refused(), None
 
         monkeypatch.setattr(manifest_service, "open_upstream_stream", refuse)

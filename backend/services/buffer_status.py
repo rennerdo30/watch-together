@@ -46,7 +46,7 @@ def _cached_end(
     return table.duration
 
 
-async def _track_coverage(url: str, position: float, user: str) -> float | None:
+async def _track_coverage(url: str, position: float) -> float | None:
     table = manifest.segment_table_for(url)
     if table is None:
         return None
@@ -54,17 +54,17 @@ async def _track_coverage(url: str, position: float, user: str) -> float | None:
     if first is None:
         return 0.0
 
-    identity = stream_owner.fetcher_for(url, user).cache_identity
+    identity = stream_owner.fetcher_for(url).cache_identity
     memory_ranges = cache.memory_cache.cached_ranges(url, identity)
     end = await asyncio.to_thread(_cached_end, table, first, url, identity, memory_ranges)
     return max(0.0, end - position)
 
 
 async def buffered_ahead(
-    tracks: Sequence[str], position: float, user: str,
+    tracks: Sequence[str], position: float,
 ) -> float | None:
     # Playback can only continue as far as both selected tracks have bytes.
-    coverages = await asyncio.gather(*(_track_coverage(url, position, user) for url in tracks))
+    coverages = await asyncio.gather(*(_track_coverage(url, position) for url in tracks))
     if any(coverage is None for coverage in coverages):
         return None
     return min(coverage for coverage in coverages if coverage is not None)

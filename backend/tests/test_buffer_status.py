@@ -36,6 +36,7 @@ async def test_room_buffer_status_stops_at_the_first_uncached_audio_or_video_spa
 
     monkeypatch.setattr(main, "get_cached_format", no_cached_formats)
     monkeypatch.setattr(stream_owner.user_cookies, "get_cookie_header", lambda *_: "cookie=1")
+    monkeypatch.setattr(stream_owner.user_cookies, "belongs_to_page", lambda *_: True)
     stream_owner.remember(item)
     memory = cache.MemoryCache()
     monkeypatch.setattr(cache, "memory_cache", memory)

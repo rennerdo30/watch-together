@@ -440,20 +440,25 @@ class TestDiskCacheServesSegmentsWithoutRefetching:
         assert len(hits) == 2, "a cached wider range must not answer a narrower request"
 
     async def test_one_viewers_cached_segment_is_not_reused_for_another(
-            self, client, counting_origin, cookie_owners):
+            self, client, counting_origin, cookie_owners, monkeypatch):
         """A body fetched with one viewer's cookies is theirs alone.
 
         Anonymous fetches are shared on purpose; a fetch carrying cookies
         is not, or the cache hands one account's authenticated content to
         another.
         """
+        from services import stream_owner, user_cookies
+        monkeypatch.setattr(user_cookies, "COOKIE_SCHEMES", frozenset({"http", "https"}))
         url, hits = counting_origin
 
-        client.get("/api/proxy", params={"url": url, "user": "alice@example.com"},
-                   headers={"Range": "bytes=0-99"})
-        await self._drop_memory_cache()
-        client.get("/api/proxy", params={"url": url, "user": "bob@example.com"},
-                   headers={"Range": "bytes=0-99"})
+        # The same stream, resolved with one member's session and then another's.
+        for owner in ("alice@example.com", "bob@example.com"):
+            stream_owner.remember({"original_url": url, "stream_url": url, "resolved_by": owner})
+            assert stream_owner.fetcher_for(url).cache_identity == owner
+            client.get("/api/proxy", params={"url": url, "user": "carol@example.com"},
+                       headers={"Range": "bytes=0-99"})
+            await self._drop_memory_cache()
+        stream_owner.forget_all()
 
         assert len(hits) == 2
 

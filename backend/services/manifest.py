@@ -132,7 +132,8 @@ async def _probe_index_locked(
             target_url = fast.url if fast else url
             probe_client = await egress.http_client_for_url(url, client)
             response, _pinned = await open_upstream_stream(
-                probe_client, target_url, request_headers)
+                probe_client, target_url, request_headers,
+                identity=stream_owner.fetcher_for(url).cache_identity)
             try:
                 body = await response.aread()
             finally:
@@ -150,8 +151,7 @@ async def _probe_index_locked(
                          if fast and response.status_code == 200 and body
                          else response.headers.get("content-range"))
         await _keep_prefix(url, body, content_range,
-                           response.headers.get("content-type", "video/mp4"),
-                           request_headers.get("Cookie"))
+                           response.headers.get("content-type", "video/mp4"))
         return body
 
     data = await read_prefix(MANIFEST_PROBE_BYTES)
@@ -194,7 +194,7 @@ async def _probe_index_locked(
 
 
 async def _keep_prefix(url: str, body: bytes, content_range: Optional[str],
-                       content_type: str, cookie: Optional[str]) -> None:
+                       content_type: str) -> None:
     """Keep the probed head of a rendition where the player will ask for it.
 
     The first thing a player fetches from a rendition is its init segment
@@ -202,16 +202,14 @@ async def _keep_prefix(url: str, body: bytes, content_range: Optional[str],
     the memory cache under the stream's fetch identity, those requests are
     answered without another trip to the CDN.
 
-    Only kept when the probe was made exactly as the proxy would fetch the
-    URL: bytes fetched with one member's cookies must never be filed where
-    another's request would find them.
+    Filed under whose cookies the probe carried, which is the same rule the
+    proxy looks it up by (`stream_owner.fetcher_for`): bytes fetched with one
+    member's cookies must never be filed where another's request finds them.
     """
     match = _CONTENT_RANGE.fullmatch(content_range or "")
     if not match or int(match[1]) != 0 or int(match[2]) != len(body) - 1:
         return
     fetcher = stream_owner.fetcher_for(url)
-    if fetcher.cookie != cookie:
-        return
     await memory_cache.put(get_segment_cache_key(url, 0, len(body) - 1, fetcher.cache_identity),
                            body, content_type, is_audio=is_audio_url(url),
                            content_range=content_range)

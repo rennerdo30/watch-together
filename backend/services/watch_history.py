@@ -47,6 +47,7 @@ from core.config import (
 from services.egress import NoExitAvailableError, egress, ytdlp_proxy_url
 from services.resolver import build_ydl_opts
 from services.sponsorblock import youtube_video_id
+from services.http_client import private_client
 from services.user_cookies import cookie_file, get_cookie_header
 from services.user_settings import load_user_settings
 
@@ -299,7 +300,7 @@ class HistoryReporter:
 
     def _http(self) -> httpx.AsyncClient:
         if self._client is None:
-            self._client = httpx.AsyncClient(
+            self._client = private_client(
                 timeout=YOUTUBE_HISTORY_TIMEOUT_SECONDS,
                 trust_env=False,
                 headers={"User-Agent": DEFAULT_USER_AGENT},

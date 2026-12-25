@@ -23,6 +23,7 @@ import asyncio
 import http.cookiejar
 import logging
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -33,8 +34,8 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from core.config import (
     COOKIE_FILE_MODE, COOKIE_HOST_ALIASES, COOKIE_MAX_BYTES, COOKIE_MEMORY_TTL_SECONDS,
-    COOKIE_SCRATCH_DIR, COOKIE_SCRATCH_PREFIX, COOKIE_SHARE_EXTRACTORS,
-    COOKIE_STORE_MAX_USERS, GUEST_IDENTITY, SIGN_IN_COOKIES, YOUTUBE_PLAYLIST_PARAMS,
+    COOKIE_SCHEMES, COOKIE_SCRATCH_DIR, COOKIE_SCRATCH_PREFIX, COOKIE_SHARE_EXTRACTORS,
+    COOKIE_STORE_MAX_USERS, COOKIE_STREAM_SITES, GUEST_IDENTITY, SIGN_IN_COOKIES, YOUTUBE_PLAYLIST_PARAMS,
 )
 
 logger = logging.getLogger(__name__)
@@ -45,6 +46,9 @@ NETSCAPE_FIELD_COUNT = 7
 HTTPONLY_PREFIX = "#HttpOnly_"
 HTTPONLY_ATTR = "HttpOnly"
 SCRATCH_FILE_NAME = "cookies.txt"
+# What a Cookie header may hold. An HTTP library refusing anything else names
+# the whole header in its error, every other cookie included.
+_HEADER_SAFE = re.compile(r"[\x21-\x3a\x3c-\x7e]([\x20-\x3a\x3c-\x7e]*[\x21-\x3a\x3c-\x7e])?")
 
 
 class CookieFormatError(ValueError):
@@ -223,6 +227,11 @@ def _domain_matches(cookie_domain: str, host: str) -> bool:
     return host == cookie_domain
 
 
+def _path_matches(cookie_path: str, path: str) -> bool:
+    """RFC 6265 path matching: `/account` covers `/account/x`, not `/accounting`."""
+    return path == cookie_path or path.startswith(cookie_path if cookie_path.endswith("/") else cookie_path + "/")
+
+
 def _live_cookies(user_email: Optional[str], url: str) -> List[http.cookiejar.Cookie]:
     """The cookies of this user a browser would send to `url` right now."""
     entry = _entry(user_email)
@@ -231,6 +240,8 @@ def _live_cookies(user_email: Optional[str], url: str) -> List[http.cookiejar.Co
 
     parsed = urlparse(url)
     host = parsed.hostname or ""
+    if parsed.scheme not in COOKIE_SCHEMES:
+        return []
     is_secure = parsed.scheme == "https"
     now = time.time()
 
@@ -242,7 +253,7 @@ def _live_cookies(user_email: Optional[str], url: str) -> List[http.cookiejar.Co
             continue
         if cookie.expires and cookie.expires < now:
             continue
-        if not parsed.path.startswith(cookie.path or "/"):
+        if not _path_matches(cookie.path or "/", parsed.path or "/"):
             continue
         live.append(cookie)
     return live
@@ -254,7 +265,8 @@ def get_cookie_header(user_email: str, url: str) -> Optional[str]:
     Returns None when the user has no cookies for that host, so callers
     can tell an authenticated fetch from an anonymous one.
     """
-    pairs = [f"{cookie.name}={cookie.value}" for cookie in _live_cookies(user_email, url)]
+    pairs = [f"{cookie.name}={cookie.value}" for cookie in _live_cookies(user_email, url)
+             if _HEADER_SAFE.fullmatch(cookie.name) and (not cookie.value or _HEADER_SAFE.fullmatch(cookie.value))]
     return "; ".join(pairs) if pairs else None
 
 
@@ -273,6 +285,28 @@ def _sign_in_cookie_names(host: str) -> Optional[frozenset]:
         if host == site or host.endswith("." + site):
             return names
     return None
+
+
+def belongs_to_page(user_email: str, page: str, stream: str) -> bool:
+    """Whether `stream` is on the site this user resolved `page` from.
+
+    A page decides which stream addresses it names, and anyone can write one:
+    naming another site's private page there would have the server fetch it
+    as whoever pasted the link, and show the room what it says.
+    """
+    page_host = (urlparse(_page_url(page)).hostname or "").lower()
+    host = (urlparse(stream).hostname or "").lower()
+    if not page_host or not host:
+        return False
+    if host == page_host:
+        return True
+    for site, media_sites in COOKIE_STREAM_SITES.items():
+        if _domain_matches("." + site, page_host) and any(_domain_matches("." + media, host) for media in media_sites):
+            return True
+    entry = _entry(user_email)
+    return entry is not None and any(
+        cookie.domain.startswith(".") and _domain_matches(cookie.domain, page_host) and _domain_matches(cookie.domain, host)
+        for cookie in entry.cookies)
 
 
 def is_signed_in(user_email: Optional[str], url: str) -> bool:

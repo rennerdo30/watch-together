@@ -106,11 +106,11 @@ async def test_span_warm_uses_owner_and_fast_googlevideo_ranges(monkeypatch):
     from services import prefetcher, stream_owner
     url = ('https://rr1.googlevideo.com/videoplayback?itag=137&clen=10000000'
            '&id=performance-prefetch&lmt=1')
-    stream_owner.remember({'stream_url': url, 'resolved_by': 'alice'})
+    stream_owner.remember({'original_url': 'https://youtu.be/x', 'stream_url': url, 'resolved_by': 'alice'})
     seen = []
 
-    async def open_stream(client, target, headers):
-        seen.append((target, headers))
+    async def open_stream(client, target, headers, identity=None):
+        seen.append((target, headers, identity))
         return httpx.Response(200, content=b'abc', headers={'content-type': 'video/mp4'}), None
 
     monkeypatch.setattr(prefetcher, 'open_upstream_stream', open_stream)
@@ -118,7 +118,7 @@ async def test_span_warm_uses_owner_and_fast_googlevideo_ranges(monkeypatch):
     monkeypatch.setattr('services.user_cookies.get_cookie_header', lambda identity, url: 'session=alice' if identity == 'alice' else None)
     async with httpx.AsyncClient() as client:
         await prefetcher.prefetch_bytes(client, url, 0, 3 * 1024 * 1024 - 1)
-    assert seen[0][1].get('Cookie') == 'session=alice'
+    assert seen[0][2] == 'alice' and 'Cookie' not in seen[0][1]
     assert 'range=' in seen[0][0] and 'Range' not in seen[0][1]
     # A truncated prefetch cannot poison a later ranged response.
     assert await memory_cache.get(get_segment_cache_key(url, 0, 3 * 1024 * 1024 - 1, 'alice')) is None
@@ -132,7 +132,7 @@ async def test_hls_prefetch_can_refill_evicted_segments(monkeypatch):
         async def __aiter__(self):
             yield b'video'
 
-    async def open_stream(client, url, headers):
+    async def open_stream(client, url, headers, **_):
         calls.append(url)
         return httpx.Response(200, stream=Body(), headers={'content-type': 'video/mp2t'}), None
 
@@ -260,7 +260,7 @@ async def test_read_ahead_never_guesses_without_an_index(monkeypatch):
 
 
 async def test_hls_prefetch_is_parallel_and_keeps_cookie_identity(monkeypatch):
-    from services import prefetcher, user_cookies
+    from services import prefetcher, stream_owner, user_cookies
     active = peak = 0
     cookies = []
 
@@ -268,23 +268,26 @@ async def test_hls_prefetch_is_parallel_and_keeps_cookie_identity(monkeypatch):
         async def __aiter__(self):
             yield b'media'
 
-    async def open_stream(client, url, headers):
+    async def open_stream(client, url, headers, identity=None):
         nonlocal active, peak
         active += 1
         peak = max(peak, active)
-        cookies.append(headers.get('Cookie'))
+        cookies.append(identity)
         await asyncio.sleep(0.01)
         active -= 1
         return httpx.Response(200, stream=Body()), None
 
     monkeypatch.setattr(prefetcher, 'open_upstream_stream', open_stream)
     monkeypatch.setattr(user_cookies, 'get_cookie_header', lambda identity, url: 'session=alice' if identity == 'alice' else None)
-    session = prefetcher.PrefetchSession('https://example.com/auth.m3u8', identity='alice')
+    session = prefetcher.PrefetchSession('https://example.com/auth.m3u8')
+    stream_owner.remember({'original_url': 'https://example.com/watch', 'stream_url': session.manifest_url, 'resolved_by': 'alice'})
+    for name in 'abc':
+        stream_owner.bind_child(f'https://example.com/{name}.ts', session.manifest_url)
     await session.parse_hls_manifest('#EXTM3U\na.ts\nb.ts\nc.ts', session.manifest_url)
     try:
         await session._prefetch_next()
         assert 1 < peak <= 3
-        assert cookies == ['session=alice'] * 3
+        assert cookies == ['alice'] * 3
         assert await memory_cache.get(get_segment_cache_key('https://example.com/a.ts')) is None
         assert await memory_cache.get(get_segment_cache_key('https://example.com/a.ts', identity='alice'))
     finally:

@@ -19,7 +19,7 @@ import httpx
 
 from services.upstream import (
     UnsafeUpstreamError, PinnedUpstream,
-    validate_url, pin_url, request_kwargs, open_upstream_stream, resolve_upstream,
+    validate_url, pin_url, request_kwargs, open_upstream_stream,
     _is_public_ip,
 )
 
@@ -242,14 +242,15 @@ class TestRedirectValidation:
         with pytest.raises(UnsafeUpstreamError):
             await open_upstream_stream(client, f"{base}/1", max_redirects=2)
 
-    async def test_resolve_upstream_returns_final_hop(
+    async def test_the_final_hop_is_reported(
         self, redirect_server, allow_loopback, client
     ):
         port = redirect_server.server_port
         base = f"http://127.0.0.1:{port}"
         _RedirectHandler.routes = {"/one": f"{base}/two"}
 
-        pinned = await resolve_upstream(client, f"{base}/one")
+        response, pinned = await open_upstream_stream(client, f"{base}/one")
+        await response.aclose()
         assert pinned.url == f"{base}/two"
 
     async def test_non_redirect_returns_immediately(

@@ -145,13 +145,14 @@ def test_manifest_probes_with_the_resolvers_cookies_for_everyone(client, cookie_
     seen = []
 
     async def fake_build(client_, duration_seconds, video_formats, audio_formats, proxy_base, headers=None, **_):
-        seen.append(dict(headers or {}))
+        assert "Cookie" not in (headers or {})
+        seen.append({stream_owner.fetcher_for(fmt["url"]).cache_identity for fmt in video_formats + audio_formats})
         return "<MPD/>"
 
     monkeypatch.setattr(main_module, "build_manifest_for_formats", fake_build)
     for user in (OTHER, ADDER, "third@example.com"):
         assert client.get("/api/dash-manifest", params={"url": VIDEO_URL, "user": user}).status_code == 200
-    assert [h.get("Cookie") for h in seen] == ["SID=adder-secret"] * 3
+    assert seen == [{ADDER}] * 3
 
 
 def test_set_video_from_a_client_keeps_the_servers_owner(client):
@@ -224,6 +225,9 @@ class TestProxyUsesTheOwnersCookies:
         import services.upstream as upstream
         from main import app
         port, _ = origin
+        # The stand-in origin speaks plain HTTP, which cookies never travel over.
+        from services import user_cookies
+        monkeypatch.setattr(user_cookies, "COOKIE_SCHEMES", frozenset({"http", "https"}))
         monkeypatch.setattr(upstream, "_is_public_ip", lambda ip: True)
         monkeypatch.setattr(upstream, "UPSTREAM_ALLOWED_PORTS", upstream.UPSTREAM_ALLOWED_PORTS + (port,))
         monkeypatch.setattr(upstream, "_resolve_public_addresses", lambda hostname, p: ["127.0.0.1"])
@@ -252,8 +256,9 @@ class TestProxyUsesTheOwnersCookies:
             assert r.status_code in (200, 206), r.text
         assert seen == ["SID=adder-secret", "SID=adder-secret"]
 
-    def test_an_unknown_url_still_uses_the_callers_own_cookies(self, proxy, cookie_files, origin):
+    def test_an_unknown_url_is_fetched_without_anyones_cookies(self, proxy, cookie_files, origin):
+        """The room's video names the address, and any member can set that."""
         port, seen = origin
         r = proxy.get("/api/proxy", params={"url": self._url(port, 999), "user": OTHER}, headers={"Range": "bytes=0-9"})
         assert r.status_code in (200, 206)
-        assert seen == ["SID=other-secret"]
+        assert seen == [None]
